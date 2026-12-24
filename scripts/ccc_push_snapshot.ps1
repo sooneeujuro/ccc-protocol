@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-Commits a project's coop folder and pushes the commit to the remote that the
-project has named for its coop records.
+Commits a project's coop folder and pushes the current branch to the remote
+that the project has named for its snapshots.
 
 .DESCRIPTION
 Stages the coop folder only, commits the coop paths only, and pushes the
 current branch. Before it stages anything the script works out where the push
 would go, and it pushes nowhere else:
 
-  1. The project names the remote that may receive coop records, once, in
-     its own git configuration (a global value does not count):
+  1. The project names the remote that may receive snapshots, once, in its
+     own git configuration (a global value does not count):
 
        git config ccc.snapshotRemote <remote-name>
 
@@ -29,8 +29,12 @@ When one of these does not hold, the script prints what to do and ends with
 exit code 1, and nothing is staged, committed or pushed. A failing git commit
 or git push ends with exit code 1 as well.
 
-The push sends the snapshot commit together with any earlier commit of the
-branch that the remote does not have yet.
+A push sends a branch, not a folder. The remote receives the snapshot commit
+and every earlier commit of the branch that it does not have yet, with all the
+files in them, so name a remote that may hold the whole project. The script
+lists those earlier commits before it pushes, as far as the last fetch or push
+tells. It does not pick or set an upstream itself; that is left to the
+operator.
 
 .PARAMETER ProjectRoot
 The project folder that holds the coop folder. Defaults to the current folder.
@@ -39,8 +43,9 @@ The project folder that holds the coop folder. Defaults to the current folder.
 The commit message. Defaults to "ccc: heartbeat snapshot <date and time>".
 
 .PARAMETER DryRun
-Shows which coop paths the snapshot would commit and where it would push them,
-and changes nothing: the index, the branch and the remote stay as they are.
+Shows which coop paths the snapshot would commit, where it would push them and
+which earlier commits of the branch would travel along, and changes nothing:
+the index, the branch and the remote stay as they are.
 
 .PARAMETER AllowPublic
 Lets the snapshot go to a repository that gh reports as PUBLIC.
@@ -156,8 +161,9 @@ try {
   }
   if (-not $allowed) {
     Stop-Snapshot @(
-      "Refusing to snapshot: this project has not named the remote that may receive its coop records.",
-      "Name it once. Use the remote of the private repository that is meant to hold them:",
+      "Refusing to snapshot: this project has not named the remote that may receive its snapshots.",
+      "A snapshot pushes the current branch, so that remote receives every file committed on the branch, not only coop.",
+      "Name the remote of a private repository that may hold all of it, once:",
       "",
       "  git config ccc.snapshotRemote <remote-name>",
       "",
@@ -187,7 +193,9 @@ try {
       "A snapshot is pushed to branch '$branch' on remote '$allowed' (ccc.snapshotRemote) and nowhere else.",
       "If this branch belongs there, make that its upstream once:",
       "",
-      "  git push --set-upstream $allowed $branch"
+      "  git push --set-upstream $allowed $branch",
+      "",
+      "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
     )
   }
 
@@ -226,12 +234,25 @@ try {
     }
   }
 
+  # The earlier commits of the branch that the push carries as well, as far
+  # as this clone knows without asking the remote.
+  $unpushed = Invoke-Native git @("log", "--oneline", "--no-decorate", "$branch@{upstream}..HEAD")
+  if ($unpushed.ExitCode -ne 0) {
+    $target += "Earlier commits of '$branch' that '$allowed' does not have yet travel with the push; they could not be listed."
+  }
+  elseif ($unpushed.Output.Count -eq 0) {
+    $target += "No earlier commit of '$branch' travels with the push (as of the last fetch or push)."
+  }
+  else {
+    $target += "Earlier commits of '$branch' that travel with the push ('$allowed' did not have them at the last fetch or push):"
+    foreach ($line in $unpushed.Output) { $target += "  $line" }
+  }
+
   if ($DryRun) {
     Write-Host "Dry run. Would commit:"
     foreach ($line in $pending) { Write-Host $line }
     Write-Host ("Would push to: " + $target[0])
     foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
-    Write-Host "The push also sends any earlier commit of '$branch' that '$allowed' does not have yet."
     Write-Host "Nothing was staged, committed or pushed."
     exit 0
   }

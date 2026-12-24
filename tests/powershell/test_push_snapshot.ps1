@@ -216,7 +216,7 @@ Test-Case 'refuses until the project names a remote for its coop records' {
   $fixture = New-TestProject
   $null = Invoke-Git @('-C', $fixture.Project, 'config', '--unset', 'ccc.snapshotRemote')
   Add-CoopChanges $fixture.Project
-  Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>', 'Remotes of this project: origin')
+  Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>', 'Remotes of this project: origin', 'every file committed on the branch, not only coop')
   Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>') @('-DryRun')
 }
 
@@ -244,7 +244,7 @@ Test-Case 'refuses a branch without an upstream and says how to set one' {
   $fixture = New-TestProject
   $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
   Add-CoopChanges $fixture.Project
-  Assert-Refusal $fixture @("branch 'side' has no upstream branch", 'git push --set-upstream origin side')
+  Assert-Refusal $fixture @("branch 'side' has no upstream branch", 'git push --set-upstream origin side', 'sends the whole branch with every file committed on it, not only coop')
   Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
 }
 
@@ -293,6 +293,29 @@ Test-Case '-DryRun names the remote, the branch and the URL it would push to' {
   Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
   Assert-Contains $result.Text "Would push to: remote 'origin', branch 'work'" 'the dry run names remote and branch'
   Assert-Contains $result.Text $fixture.Remote 'the dry run shows the push URL'
+}
+
+Test-Case 'names the earlier commits that travel with the push' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Add-CoopChanges $project
+  $none = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $none.ExitCode ('dry run exits zero: ' + $none.Text)
+  Assert-Contains $none.Text "No earlier commit of 'work' travels with the push" 'the dry run says that only the snapshot would be pushed'
+
+  Write-Utf8File (Join-Path (Join-Path $project 'src') 'app.txt') "synthetic project source v2`n"
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'synthetic project commit', '--', 'src/app.txt')
+  $earlier = [string](@(Invoke-Git @('-C', $project, 'rev-parse', '--short', 'HEAD'))[0])
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text "Earlier commits of 'work' that travel with the push" 'the dry run announces the earlier commits'
+  Assert-Contains $dry.Text "  $earlier synthetic project commit" 'the dry run names the earlier commit'
+
+  $real = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $real.ExitCode ('snapshot exits zero: ' + $real.Text)
+  Assert-Contains $real.Text "  $earlier synthetic project commit" 'the snapshot names the earlier commit before it pushes'
+  $after = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Contains $after.Text 'No coop changes to snapshot.' 'nothing is left to snapshot'
 }
 
 Test-Case 'a user name and password in the push URL are not printed' {

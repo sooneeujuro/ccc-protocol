@@ -39,13 +39,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -Projec
 powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project
 ```
 
-A snapshot commits `coop/` only and goes only to the remote that the project has named for its coop records; `-DryRun` shows both and changes nothing. Name that remote once, inside the project:
+A snapshot commits `coop/` only and pushes the current branch only to the remote that the project has named for its snapshots; `-DryRun` shows both and changes nothing. Name that remote once, inside the project:
 
 ```powershell
 git config ccc.snapshotRemote <remote-name>
 ```
 
-The current branch needs an upstream branch of the same name on that remote. A remote that `gh` reports as public is refused unless `-AllowPublic` is given.
+The current branch needs an upstream branch of the same name on that remote. The push carries the branch, so commits already made on it travel with the snapshot, with every file in them. A remote that `gh` reports as public is refused unless `-AllowPublic` is given.
 
 ## Repo Layout
 
