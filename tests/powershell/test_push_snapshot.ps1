@@ -139,6 +139,19 @@ function Set-OriginFileUrl {
   return $url
 }
 
+# Another clone of the remote commits an edit of the operator's command file
+# and pushes it, so that the remote branch is ahead of the project.
+function Push-EditFromOtherClone {
+  param($Fixture)
+  $other = Join-Path $Fixture.Root 'other-clone'
+  $null = Invoke-Git @('clone', '--quiet', '--branch', 'work', $Fixture.Remote, $other)
+  $null = Invoke-Git @('-C', $other, 'config', 'user.name', 'CCC Test')
+  $null = Invoke-Git @('-C', $other, 'config', 'user.email', 'ccc-test@example.invalid')
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $other 'coop') 'operator') 'commands.md') "# Operator Commands`n`n- CMD-1 synthetic command`n"
+  $null = Invoke-Git @('-C', $other, 'commit', '--quiet', '--all', '-m', 'operator edit')
+  $null = Invoke-Git @('-C', $other, 'push', '--quiet', 'origin', 'work')
+}
+
 # Runs the snapshot script and checks that it refused: exit code 1, the
 # explanation, none of the texts in $Absent, and not one changed file in the
 # project, its .git folder or the remotes.
@@ -552,6 +565,160 @@ Test-Case 'a rejected push ends with a failure and keeps the commit' {
   Assert-Contains $result.Text 'git push origin work' 'the script says how to send the commit later'
   Assert-Equal $remoteHead (Get-RemoteHead $fixture.Remote) 'the remote branch is as the other clone left it'
   Assert-True ((Get-Head $project) -ne $before) 'the snapshot commit exists on the local branch'
+}
+
+Test-Case 'a run without coop changes sends a snapshot commit that stayed behind' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Push-EditFromOtherClone $fixture
+  Add-CoopChanges $project
+  $rejected = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $rejected.ExitCode ('a rejected push exits with code 1: ' + $rejected.Text)
+  $stayed = Get-Head $project
+
+  # Nothing new under coop and the remote still ahead: the push is tried
+  # again and fails again, so the run does not look like a quiet one.
+  $again = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $again.ExitCode ('as long as the commit cannot be sent the next run exits with code 1: ' + $again.Text)
+  Assert-Contains $again.Text 'git push failed' 'the script says what failed'
+  Assert-NotContains $again.Text 'No coop changes to snapshot.' 'the run does not report that there is nothing to do'
+  Assert-Equal $stayed (Get-Head $project) 'the run created no commit'
+
+  # The operator takes the edit from the remote. After that the commit can go.
+  $null = Invoke-Git @('-C', $project, 'pull', '--quiet', '--rebase', 'origin', 'work')
+  $head = Get-Head $project
+  $short = [string](@(Invoke-Git @('-C', $project, 'rev-parse', '--short', 'HEAD'))[0])
+  $before = Get-TreeManifest $fixture.Root
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text 'Dry run. No coop changes to commit.' 'the dry run says that there is nothing to commit'
+  Assert-Contains $dry.Text "are not known to be on 'origin'" 'the dry run says why it would push'
+  Assert-Contains $dry.Text "Would push to: remote 'origin', branch 'work'" 'the dry run names remote and branch'
+  Assert-Contains $dry.Text "  $short ccc: heartbeat snapshot" 'the dry run names the commit that stayed behind'
+  Assert-Contains $dry.Text 'Nothing was staged, committed or pushed.' 'the dry run says that it changed nothing'
+  Assert-Equal '' (Get-ManifestDifference $before (Get-TreeManifest $fixture.Root)) 'the dry run changed no file of the project, its .git folder or the remote'
+
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run that sends the commit exits zero: ' + $sent.Text)
+  Assert-Contains $sent.Text 'No coop changes to commit.' 'the run says that there is nothing to commit'
+  Assert-Contains $sent.Text "Pushing to: remote 'origin', branch 'work'" 'the run names its target'
+  Assert-Equal $head (Get-Head $project) 'the run created no commit'
+  Assert-Equal $head (Get-RemoteHead $fixture.Remote) 'the commit that stayed behind is on the remote'
+
+  $idle = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $idle.ExitCode ('the run after that exits zero: ' + $idle.Text)
+  Assert-Contains $idle.Text 'No coop changes to snapshot.' 'nothing is left to send'
+}
+
+Test-Case 'a first push that failed is sent by the next run' {
+  # A branch whose upstream is configured but was never pushed: the project
+  # has no remote-tracking branch that tells what the remote holds.
+  Set-FakeGhAnswer ''
+  $root = New-TempRoot
+  $remote = Join-Path $root 'remote.git'
+  $away = Join-Path $root 'remote-away.git'
+  $project = Join-Path $root 'project'
+  $null = Invoke-Git @('init', '--quiet', '--bare', $remote)
+  $null = Invoke-Git @('init', '--quiet', $project)
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '-b', 'work')
+  $null = Invoke-Git @('-C', $project, 'config', 'user.name', 'CCC Test')
+  $null = Invoke-Git @('-C', $project, 'config', 'user.email', 'ccc-test@example.invalid')
+  $null = Invoke-Git @('-C', $project, 'remote', 'add', 'origin', $remote)
+  $null = Invoke-Git @('-C', $project, 'config', 'branch.work.remote', 'origin')
+  $null = Invoke-Git @('-C', $project, 'config', 'branch.work.merge', 'refs/heads/work')
+  $null = Invoke-Git @('-C', $project, 'config', 'ccc.snapshotRemote', 'origin')
+  $install = Invoke-Script $installScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $install.ExitCode ('fixture install exits zero: ' + $install.Text)
+
+  # The remote is out of reach while the first snapshot is made.
+  [System.IO.Directory]::Move($remote, $away)
+  try {
+    $failed = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  }
+  finally {
+    [System.IO.Directory]::Move($away, $remote)
+  }
+  Assert-Equal 1 $failed.ExitCode ('a push that cannot reach the remote exits with code 1: ' + $failed.Text)
+  Assert-Contains $failed.Text 'git push failed' 'the script says what failed'
+  Assert-Equal '' (Get-RemoteBranches $remote) 'the remote has no branch yet'
+  $head = Get-Head $project
+
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the next run exits zero: ' + $sent.Text)
+  Assert-Contains $sent.Text 'No coop changes to commit.' 'the run says that there is nothing to commit'
+  Assert-Equal $head (Get-Head $project) 'the run created no commit'
+  Assert-Equal $head (Get-RemoteHead $remote) 'the first snapshot commit is on the remote'
+
+  $idle = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $idle.ExitCode ('the run after that exits zero: ' + $idle.Text)
+  Assert-Contains $idle.Text 'No coop changes to snapshot.' 'nothing is left to send'
+}
+
+Test-Case 'a commit that stayed behind is not sent to a remote that gh reports as public' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $url = Set-OriginFileUrl $fixture
+  # A commit with a coop record that is on the local branch only.
+  [System.IO.File]::AppendAllText((Join-Path (Join-Path $project 'coop') 'chat.md'), "2026-12-24 09:00 agent-a: synthetic chat line`n")
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'synthetic coop commit made by hand', '--', 'coop/chat.md')
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", 'If the operator means to publish them, pass -AllowPublic')
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") @('-DryRun')
+
+  Set-FakeGhAnswer 'PRIVATE'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('the run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PRIVATE, reported by gh)" 'the run reports the visibility'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the commit is on the remote'
+}
+
+Test-Case 'a coop change that was staged and then taken back does not hide a commit that stayed behind' {
+  # git status lists such a path, but after "git add" nothing is staged.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $chat = Join-Path (Join-Path $project 'coop') 'chat.md'
+  $committed = [System.IO.File]::ReadAllText($chat)
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:00 agent-a: synthetic chat line`n")
+  $null = Invoke-Git @('-C', $project, 'add', 'coop/chat.md')
+  [System.IO.File]::WriteAllText($chat, $committed)
+  $before = Get-Head $project
+
+  $nothing = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $nothing.ExitCode ('the run exits zero: ' + $nothing.Text)
+  Assert-Contains $nothing.Text 'No coop changes to snapshot.' 'with every commit on the remote there is nothing to do'
+  Assert-Equal $before (Get-Head $project) 'the run created no commit'
+
+  # The same state of the files, with one coop commit on the local branch only.
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:05 agent-a: synthetic chat line`n")
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'synthetic coop commit made by hand', '--', 'coop/chat.md')
+  $committed = [System.IO.File]::ReadAllText($chat)
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:10 agent-a: synthetic chat line`n")
+  $null = Invoke-Git @('-C', $project, 'add', 'coop/chat.md')
+  [System.IO.File]::WriteAllText($chat, $committed)
+  $head = Get-Head $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('the run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'Nothing under coop was left to commit.' 'the run says that it commits nothing'
+  Assert-NotContains $result.Text 'No coop changes to snapshot.' 'the run does not report that there is nothing to do'
+  Assert-Equal $head (Get-Head $project) 'the run created no commit'
+  Assert-Equal $head (Get-RemoteHead $fixture.Remote) 'the commit that stayed behind is on the remote'
+}
+
+Test-Case 'a run without coop changes does not send commits that leave coop alone' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $null = Set-OriginFileUrl $fixture
+  Write-Utf8File (Join-Path (Join-Path $project 'src') 'app.txt') "synthetic project source v2`n"
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'synthetic project commit', '--', 'src/app.txt')
+  $remoteBefore = Get-RemoteHead $fixture.Remote
+  Set-FakeGhAnswer 'PRIVATE'
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('the run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'No coop changes to snapshot.' 'the run says there is nothing to do'
+  Assert-Equal $remoteBefore (Get-RemoteHead $fixture.Remote) 'the project commit was not pushed'
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
 }
 
 Test-Case 'refuses a remote that gh reports as public' {

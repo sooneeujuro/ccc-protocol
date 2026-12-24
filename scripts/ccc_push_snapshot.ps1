@@ -36,6 +36,16 @@ project whose ignore rules cover the coop folder, because git would leave new
 coop records out of every snapshot. A failing git commit or git push ends
 with exit code 1 as well.
 
+A snapshot commit whose push failed stays on the local branch, and the next
+run sends it. That run needs no new change under coop: when there is nothing
+to commit, the script still pushes the branch if it holds commits with coop
+records that the remote does not have yet, and it ends with exit code 1 as
+long as that push fails. What the remote has is taken from the last fetch or
+push; of a branch that was never fetched or pushed, nothing is known to be
+there. Commits that leave coop alone are no reason to push. The script does
+not pull: when the remote branch has moved on, the push is rejected until the
+operator has brought the local branch up to date.
+
 A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
 files in them, so name a remote that may hold the whole project. The script
@@ -275,7 +285,21 @@ try {
     Stop-Snapshot (@("git status failed (exit code $($status.ExitCode)).") + $status.Lines)
   }
   $pending = $status.Output
-  if ($pending.Count -eq 0) {
+
+  # Coop records that are committed but, as far as this clone knows, not on
+  # the remote: a snapshot commit whose push failed, for one. A run that finds
+  # nothing to commit still has those to send. Otherwise they would wait for
+  # the next change under coop, while every run in between reports that there
+  # is nothing to snapshot. Without a remote-tracking branch nothing of the
+  # branch is known to be on the remote. Commits that leave coop alone are no
+  # reason to push.
+  $unsent = Invoke-Native git @("log", "--max-count=1", "--format=%h", "$branch@{upstream}..HEAD", "--", "coop")
+  if ($unsent.ExitCode -ne 0) {
+    $unsent = Invoke-Native git @("log", "--max-count=1", "--format=%h", "HEAD", "--", "coop")
+  }
+  $resend = ($unsent.ExitCode -eq 0 -and $unsent.Output.Count -gt 0)
+  $earlier = "Coop records committed earlier on '$branch' are not known to be on '$allowed' (as of the last fetch or push)"
+  if ($pending.Count -eq 0 -and -not $resend) {
     Write-Host "No coop changes to snapshot."
     exit 0
   }
@@ -297,39 +321,55 @@ try {
   }
 
   if ($DryRun) {
-    Write-Host "Dry run. Would commit:"
-    foreach ($line in $pending) { Write-Host $line }
+    if ($pending.Count -eq 0) {
+      Write-Host "Dry run. No coop changes to commit. $earlier, so the branch would be pushed."
+    }
+    else {
+      Write-Host "Dry run. Would commit:"
+      foreach ($line in $pending) { Write-Host $line }
+    }
     Write-Host ("Would push to: " + $target[0])
     foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
     Write-Host "Nothing was staged, committed or pushed."
     exit 0
   }
 
-  Write-Host "Committing coop changes:"
-  foreach ($line in $pending) { Write-Host $line }
+  if ($pending.Count -eq 0) {
+    Write-Host "No coop changes to commit. $earlier, so the branch is pushed."
+  }
+  else {
+    Write-Host "Committing coop changes:"
+    foreach ($line in $pending) { Write-Host $line }
+  }
   Write-Host ("Pushing to: " + $target[0])
   foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
 
-  $add = Invoke-Native git @("add", "--", "coop")
-  if ($add.ExitCode -ne 0) {
-    Stop-Snapshot (@("git add failed (exit code $($add.ExitCode)). Nothing was committed or pushed.") + $add.Lines)
-  }
+  if ($pending.Count -gt 0) {
+    $add = Invoke-Native git @("add", "--", "coop")
+    if ($add.ExitCode -ne 0) {
+      Stop-Snapshot (@("git add failed (exit code $($add.ExitCode)). Nothing was committed or pushed.") + $add.Lines)
+    }
 
-  $staged = Invoke-Native git @("diff", "--cached", "--name-only", "--", "coop")
-  if ($staged.ExitCode -ne 0) {
-    Stop-Snapshot (@("git diff failed (exit code $($staged.ExitCode)). Nothing was committed or pushed.") + $staged.Lines)
-  }
-  if ($staged.Output.Count -eq 0) {
-    Write-Host "No coop changes to snapshot."
-    exit 0
-  }
-
-  # Commit the coop paths only. Whatever else is staged stays staged and is
-  # not part of the snapshot.
-  $commit = Invoke-Native git @("commit", "-m", $Message, "--", "coop")
-  foreach ($line in $commit.Lines) { Write-Host $line }
-  if ($commit.ExitCode -ne 0) {
-    Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
+    $staged = Invoke-Native git @("diff", "--cached", "--name-only", "--", "coop")
+    if ($staged.ExitCode -ne 0) {
+      Stop-Snapshot (@("git diff failed (exit code $($staged.ExitCode)). Nothing was committed or pushed.") + $staged.Lines)
+    }
+    if ($staged.Output.Count -gt 0) {
+      # Commit the coop paths only. Whatever else is staged stays staged and
+      # is not part of the snapshot.
+      $commit = Invoke-Native git @("commit", "-m", $Message, "--", "coop")
+      foreach ($line in $commit.Lines) { Write-Host $line }
+      if ($commit.ExitCode -ne 0) {
+        Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
+      }
+    }
+    elseif ($resend) {
+      Write-Host "Nothing under coop was left to commit. $earlier, so the branch is pushed."
+    }
+    else {
+      Write-Host "No coop changes to snapshot."
+      exit 0
+    }
   }
 
   # The branch alone: push settings can add annotated tags (push.followTags)
@@ -346,7 +386,7 @@ try {
   if ($push.ExitCode -ne 0) {
     Stop-Snapshot @(
       "git push failed (exit code $($push.ExitCode)). The snapshot commit is on the local branch '$branch' but not on '$allowed'.",
-      "After dealing with the cause shown above, send it with:",
+      "After dealing with the cause shown above, run the snapshot again or send it with:",
       "",
       "  git push $allowed $branch"
     )
