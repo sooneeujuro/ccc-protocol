@@ -48,6 +48,7 @@ agent that is refused has something to report, not something to configure.
 
 .PARAMETER ProjectRoot
 The project folder that holds the coop folder. Defaults to the current folder.
+The name is taken as it is written: wildcard characters are not expanded.
 
 .PARAMETER Message
 The commit message. Defaults to "ccc: heartbeat snapshot <date and time>".
@@ -171,10 +172,13 @@ function Get-DestinationLines {
   return $lines
 }
 
-$root = Resolve-Path $ProjectRoot
-Push-Location $root
+# -ProjectRoot names one folder and is not a wildcard pattern. As a pattern,
+# a name with square brackets matched nothing, and the script went on in the
+# folder it was started from: it snapshotted another project.
+$root = Resolve-Path -LiteralPath $ProjectRoot
+Push-Location -LiteralPath $root
 try {
-  if (-not (Test-Path "coop")) {
+  if (-not (Test-Path -LiteralPath "coop")) {
     Write-Error "No coop folder found."
   }
 

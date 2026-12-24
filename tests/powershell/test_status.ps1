@@ -48,4 +48,37 @@ Test-Case 'status shows UTF-8 text of the coop files as it was written' {
   Assert-Contains $text "2026-12-24 09:00 agent-a: $wordThree synthetic" 'the tail of chat.md is shown as written'
 }
 
+Test-Case 'status reads a project folder with square brackets in its name' {
+  $parent = New-TempRoot
+  $plain = Join-Path $parent 'project'
+  $null = [System.IO.Directory]::CreateDirectory($plain)
+  $install = Invoke-Script $installScript @('-ProjectRoot', $plain)
+  Assert-Equal 0 $install.ExitCode ('fixture install exits zero: ' + $install.Text)
+  Write-Utf8File (Join-Path (Join-Path $plain 'coop') 'RUN_STATE.md') "# RUN_STATE`n`nProject: synthetic bracket project`n"
+  Write-Utf8File (Join-Path (Join-Path $plain 'coop') 'chat.md') "# CCC Chat`n`n2026-12-24 09:00 agent-a: synthetic chat line`n"
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $plain 'coop') 'inbox_codex') '001_task.md') "synthetic task`n"
+  Write-Utf8File (Join-Path (Join-Path $plain 'coop') 'STOP.md') "synthetic stop`n"
+  $project = Join-Path $parent 'project [v2]'
+  [System.IO.Directory]::Move($plain, $project)
+
+  $result = Invoke-Script $statusScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('status exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'STOP: True' 'the stop file is seen'
+  Assert-Contains $result.Text 'Project: synthetic bracket project' 'the head of RUN_STATE.md is shown'
+  Assert-Contains $result.Text '2026-12-24 09:00 agent-a: synthetic chat line' 'the tail of chat.md is shown'
+  # The inbox files come out as a table whose rows depend on the width of
+  # the console, so they are read inside this process, as objects.
+  Assert-Contains ((Get-StatusLines $project) -join "`n") '001_task.md' 'the inbox file is listed'
+
+  Push-Location -LiteralPath $parent
+  try {
+    $relative = Invoke-Script $statusScript @('-ProjectRoot', 'project [v2]')
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal 0 $relative.ExitCode ('status exits zero for a relative path: ' + $relative.Text)
+  Assert-Contains $relative.Text 'Project: synthetic bracket project' 'the head of RUN_STATE.md is shown for a relative path'
+}
+
 Complete-Tests

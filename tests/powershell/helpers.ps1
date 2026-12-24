@@ -9,7 +9,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$script:repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $script:shellPath = (Get-Process -Id $PID).Path
 $script:onWindows = ($env:OS -eq 'Windows_NT')
 $script:assertCount = 0

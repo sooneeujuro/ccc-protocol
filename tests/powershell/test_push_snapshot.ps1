@@ -158,6 +158,60 @@ function Assert-Refusal {
   Assert-Equal '' (Get-ManifestDifference $before $after) 'a refused snapshot changes no file'
 }
 
+Test-Case 'snapshots the project that -ProjectRoot names when the name has square brackets' {
+  # Two projects with coop changes. The script is started inside one and
+  # asked for the other, whose folder has square brackets in its name.
+  $here = New-TestProject
+  $asked = New-TestProject
+  $project = Join-Path $asked.Root 'records [v2]'
+  [System.IO.Directory]::Move($asked.Project, $project)
+  Add-CoopChanges $here.Project
+  Add-CoopChanges $project
+  $hereBefore = Get-TreeManifest $here.Root
+  $before = Get-Head $project
+
+  Push-Location -LiteralPath $here.Project
+  try {
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal '' (Get-ManifestDifference $hereBefore (Get-TreeManifest $here.Root)) 'the project the script was started in, and its remote, are untouched'
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD')) -join ','
+  Assert-Equal 'coop/chat.md,coop/reports/001_report.md' $committed 'the snapshot commit is in the project that was asked for'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $asked.Remote) 'the snapshot commit is on the remote of that project'
+
+  # The same folder named by a relative path.
+  Add-CoopChanges $project
+  Push-Location -LiteralPath $asked.Root
+  try {
+    $dry = Invoke-Script $snapshotScript @('-ProjectRoot', 'records [v2]', '-DryRun')
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero for a relative path: ' + $dry.Text)
+  Assert-Contains $dry.Text 'coop/chat.md' 'the dry run lists the change of the project that was asked for'
+  Assert-Contains $dry.Text $asked.Remote 'the dry run names the remote of that project'
+}
+
+Test-Case 'a -ProjectRoot that does not exist ends the script before anything else' {
+  $here = New-TestProject
+  Add-CoopChanges $here.Project
+  $hereBefore = Get-TreeManifest $here.Root
+  Push-Location -LiteralPath $here.Project
+  try {
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', (Join-Path $here.Root 'no such [folder]'))
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal 1 $result.ExitCode ('a missing project folder exits with code 1: ' + $result.Text)
+  Assert-Equal '' (Get-ManifestDifference $hereBefore (Get-TreeManifest $here.Root)) 'the project the script was started in, and its remote, are untouched'
+}
+
 Test-Case 'snapshot commits coop paths only' {
   $fixture = New-TestProject
   $project = $fixture.Project
