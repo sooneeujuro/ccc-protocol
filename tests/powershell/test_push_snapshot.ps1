@@ -216,7 +216,7 @@ Test-Case 'refuses until the project names a remote for its coop records' {
   $fixture = New-TestProject
   $null = Invoke-Git @('-C', $fixture.Project, 'config', '--unset', 'ccc.snapshotRemote')
   Add-CoopChanges $fixture.Project
-  Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>', 'Remotes of this project: origin', 'every file committed on the branch, not only coop')
+  Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>', 'Remotes of this project: origin', 'every file committed on the branch, not only coop', 'The operator names the remote')
   Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>') @('-DryRun')
 }
 
@@ -244,7 +244,7 @@ Test-Case 'refuses a branch without an upstream and says how to set one' {
   $fixture = New-TestProject
   $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
   Add-CoopChanges $fixture.Project
-  Assert-Refusal $fixture @("branch 'side' has no upstream branch", 'git push --set-upstream origin side', 'sends the whole branch with every file committed on it, not only coop')
+  Assert-Refusal $fixture @("branch 'side' has no upstream branch", 'git push --set-upstream origin side', 'sends the whole branch with every file committed on it, not only coop', 'If the operator wants this branch there')
   Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
 }
 
@@ -380,7 +380,7 @@ Test-Case 'refuses a remote that gh reports as public' {
   $url = Set-OriginFileUrl $fixture
   Add-CoopChanges $fixture.Project
   Set-FakeGhAnswer 'PUBLIC'
-  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", '-AllowPublic')
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", 'If the operator means to publish them, pass -AllowPublic')
   $calls = Get-FakeGhCalls
   Assert-Contains $calls 'repo view ' 'gh was asked to view a repository'
   Assert-Contains $calls $url 'gh was asked about the push URL'

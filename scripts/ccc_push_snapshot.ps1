@@ -33,8 +33,11 @@ A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
 files in them, so name a remote that may hold the whole project. The script
 lists those earlier commits before it pushes, as far as the last fetch or push
-tells. It does not pick or set an upstream itself; that is left to the
-operator.
+tells.
+
+Naming the remote, giving a branch its upstream and allowing a public
+repository are left to the operator: the script changes none of them, and an
+agent that is refused has something to report, not something to configure.
 
 .PARAMETER ProjectRoot
 The project folder that holds the coop folder. Defaults to the current folder.
@@ -48,7 +51,8 @@ which earlier commits of the branch would travel along, and changes nothing:
 the index, the branch and the remote stay as they are.
 
 .PARAMETER AllowPublic
-Lets the snapshot go to a repository that gh reports as PUBLIC.
+Lets the snapshot go to a repository that gh reports as PUBLIC. For a project
+whose operator means to publish its coop records and its branch.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project -DryRun
@@ -163,7 +167,7 @@ try {
     Stop-Snapshot @(
       "Refusing to snapshot: this project has not named the remote that may receive its snapshots.",
       "A snapshot pushes the current branch, so that remote receives every file committed on the branch, not only coop.",
-      "Name the remote of a private repository that may hold all of it, once:",
+      "The operator names the remote of a private repository that may hold all of it, once:",
       "",
       "  git config ccc.snapshotRemote <remote-name>",
       "",
@@ -191,7 +195,7 @@ try {
     Stop-Snapshot @(
       "Refusing to snapshot: branch '$branch' $found.",
       "A snapshot is pushed to branch '$branch' on remote '$allowed' (ccc.snapshotRemote) and nowhere else.",
-      "If this branch belongs there, make that its upstream once:",
+      "If the operator wants this branch there, this makes it the upstream, once:",
       "",
       "  git push --set-upstream $allowed $branch",
       "",
@@ -220,7 +224,7 @@ try {
       Stop-Snapshot @(
         "Refusing to snapshot: gh reports $shown as a PUBLIC repository.",
         "The coop records, and every commit of branch '$branch' that is not there yet, would become public.",
-        "Point ccc.snapshotRemote at the remote of a private repository, or pass -AllowPublic if publishing them is intended."
+        "Point ccc.snapshotRemote at the remote of a private repository. If the operator means to publish them, pass -AllowPublic."
       )
     }
     if ($visibility.Value -ceq "PUBLIC") {
