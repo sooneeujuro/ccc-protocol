@@ -1,7 +1,8 @@
 # Regression tests for scripts/ccc_push_snapshot.ps1.
 #
 # Every case builds a throwaway project with a local bare repository as its
-# remote, so nothing here talks to a network.
+# remote, and a stand-in answers for the GitHub CLI, so nothing here talks to
+# a network.
 
 . (Join-Path $PSScriptRoot 'helpers.ps1')
 
@@ -9,11 +10,13 @@ $installScript = Join-Path $repoRoot 'scripts\install-ccc.ps1'
 $snapshotScript = Join-Path $repoRoot 'scripts\ccc_push_snapshot.ps1'
 
 Use-IsolatedGit
+Use-FakeGh
 
 # A project on branch "work" with coop installed, one commit, that commit
 # pushed to the bare repository "origin", and "origin" named as the remote
-# for coop records.
+# for coop records. The stand-in gh starts out unable to tell anything.
 function New-TestProject {
+  Set-FakeGhAnswer ''
   $root = New-TempRoot
   $remote = Join-Path $root 'remote.git'
   $project = Join-Path $root 'project'
@@ -100,6 +103,18 @@ function Add-OtherRemote {
   $null = Invoke-Git @('init', '--quiet', '--bare', $other)
   $null = Invoke-Git @('-C', $Fixture.Project, 'remote', 'add', 'elsewhere', $other)
   return $other
+}
+
+# Gives "origin" the file:// URL of the same bare repository. The snapshot
+# script asks gh about an address of that form, while git keeps pushing to
+# the local folder. Returns the URL.
+function Set-OriginFileUrl {
+  param($Fixture)
+  $path = $Fixture.Remote.Replace('\', '/')
+  if (-not $path.StartsWith('/')) { $path = '/' + $path }
+  $url = 'file://' + $path
+  $null = Invoke-Git @('-C', $Fixture.Project, 'remote', 'set-url', 'origin', $url)
+  return $url
 }
 
 # Runs the snapshot script and checks that it refused: exit code 1, the
@@ -290,6 +305,9 @@ Test-Case 'a user name and password in the push URL are not printed' {
   Assert-Contains $result.Text 'https://example.invalid/owner/records.git' 'the dry run shows the push URL'
   Assert-NotContains $result.Text 'synthetic-secret' 'the password stays out of the output'
   Assert-NotContains $result.Text 'synthetic-user' 'the user name stays out of the output'
+  $calls = Get-FakeGhCalls
+  Assert-Contains $calls 'repo view https://example.invalid/owner/records.git ' 'gh is asked about the URL without the credentials'
+  Assert-NotContains $calls 'synthetic' 'the credentials are not handed to gh'
 }
 
 Test-Case 'a failing commit ends the snapshot before the push' {
@@ -332,6 +350,125 @@ Test-Case 'a rejected push ends with a failure and keeps the commit' {
   Assert-Contains $result.Text 'git push origin work' 'the script says how to send the commit later'
   Assert-Equal $remoteHead (Get-RemoteHead $fixture.Remote) 'the remote branch is as the other clone left it'
   Assert-True ((Get-Head $project) -ne $before) 'the snapshot commit exists on the local branch'
+}
+
+Test-Case 'refuses a remote that gh reports as public' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", '-AllowPublic')
+  $calls = Get-FakeGhCalls
+  Assert-Contains $calls 'repo view ' 'gh was asked to view a repository'
+  Assert-Contains $calls $url 'gh was asked about the push URL'
+  Assert-Contains $calls '--json visibility --jq .visibility' 'gh was asked for the visibility only'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") @('-DryRun')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote is as it was'
+}
+
+Test-Case '-AllowPublic lets the snapshot go to a public remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-AllowPublic')
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PUBLIC, allowed by -AllowPublic)" 'the snapshot says that the remote is public'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'a remote that gh reports as private or internal passes' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'INTERNAL'
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text "$url (INTERNAL, reported by gh)" 'the dry run reports the visibility'
+  Set-FakeGhAnswer 'PRIVATE'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PRIVATE, reported by gh)" 'the snapshot reports the visibility'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'asks gh about every push URL of the remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $mirror = 'https://example.invalid/owner/mirror.git'
+  $null = Invoke-Git @('-C', $fixture.Project, 'remote', 'set-url', '--add', '--push', 'origin', $url)
+  $null = Invoke-Git @('-C', $fixture.Project, 'remote', 'set-url', '--add', '--push', 'origin', $mirror)
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PRIVATE'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PRIVATE, reported by gh)" 'the dry run shows the first push URL'
+  Assert-Contains $result.Text "$mirror (PRIVATE, reported by gh)" 'the dry run shows the second push URL'
+  $calls = Get-FakeGhCalls
+  Assert-Contains $calls $url 'gh was asked about the first push URL'
+  Assert-Contains $calls $mirror 'gh was asked about the second push URL'
+}
+
+Test-Case 'says so and goes on when gh cannot tell the visibility' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (visibility could not be determined: gh answered: stand-in gh: cannot tell; the public check was skipped)" 'the snapshot says that the check was skipped and why'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'says so and goes on when gh answers something unexpected' {
+  $fixture = New-TestProject
+  $null = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'maybe'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'visibility could not be determined: gh answered: maybe; the public check was skipped' 'an unknown answer is not taken for a visibility'
+}
+
+Test-Case 'says so and goes on when gh is not installed' {
+  $fixture = New-TestProject
+  $null = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  $pathWithoutGh = Get-PathWithoutGh
+  if (-not $pathWithoutGh) {
+    Write-Host '       not checked here: gh sits in the same folder as git'
+    return
+  }
+  $pathBefore = $env:PATH
+  $env:PATH = $pathWithoutGh
+  try {
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  }
+  finally {
+    $env:PATH = $pathBefore
+  }
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'visibility could not be determined: the gh tool is not installed; the public check was skipped' 'the dry run says that gh is missing'
+  Assert-Equal '' (Get-FakeGhCalls) 'the stand-in gh was out of reach as well'
+}
+
+Test-Case 'does not ask gh about a remote that is a local path' {
+  $fixture = New-TestProject
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'visibility could not be determined: gh cannot look up this kind of address; the public check was skipped' 'the dry run says that the check was skipped'
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
+}
+
+Test-Case 'does not ask gh when there is nothing to snapshot' {
+  $fixture = New-TestProject
+  $null = Set-OriginFileUrl $fixture
+  Set-FakeGhAnswer 'PUBLIC'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'No coop changes to snapshot.' 'the snapshot says there is nothing to do'
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
 }
 
 Complete-Tests

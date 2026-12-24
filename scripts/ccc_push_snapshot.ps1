@@ -18,6 +18,13 @@ would go, and it pushes nowhere else:
      "git push <remote> refs/heads/<branch>:refs/heads/<branch>", so push
      defaults configured elsewhere cannot send it to another place.
 
+  3. When there is something to snapshot, each push URL of that remote that
+     names a host (https://..., ssh://... or user@host:...) is looked up with
+     the GitHub CLI ("gh repo view <url> --json visibility"). A repository
+     that gh reports as PUBLIC is refused unless -AllowPublic is given. When
+     gh is not installed or cannot tell, the script says so and goes on: then
+     only the first two checks stand between the records and the wrong place.
+
 When one of these does not hold, the script prints what to do and ends with
 exit code 1, and nothing is staged, committed or pushed. A failing git commit
 or git push ends with exit code 1 as well.
@@ -35,6 +42,9 @@ The commit message. Defaults to "ccc: heartbeat snapshot <date and time>".
 Shows which coop paths the snapshot would commit and where it would push them,
 and changes nothing: the index, the branch and the remote stay as they are.
 
+.PARAMETER AllowPublic
+Lets the snapshot go to a repository that gh reports as PUBLIC.
+
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project -DryRun
 
@@ -44,7 +54,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -Projec
 param(
   [string]$ProjectRoot = ".",
   [string]$Message = "",
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$AllowPublic
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,6 +89,39 @@ function Stop-Snapshot {
 function Hide-UrlCredential {
   param([string]$Url)
   return ($Url -replace '^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@', '$1')
+}
+
+# Asks the GitHub CLI for the visibility of the repository behind a push URL.
+# Value is PUBLIC, PRIVATE or INTERNAL, or empty with the reason in Detail
+# when that cannot be determined. Only addresses that name a host are looked
+# up: gh would read a local path such as ../records as HOST/OWNER/REPO.
+function Get-RepositoryVisibility {
+  param([string]$Url)
+  $value = ""
+  $detail = ""
+  if ($Url -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://' -and $Url -notmatch '^[^/\\:@]+@[^/\\:]+:') {
+    $detail = "gh cannot look up this kind of address"
+  }
+  elseif (-not (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
+    $detail = "the gh tool is not installed"
+  }
+  else {
+    $view = Invoke-Native gh @("repo", "view", $Url, "--json", "visibility", "--jq", ".visibility")
+    if ($view.ExitCode -eq 0 -and $view.Output.Count -gt 0) {
+      $value = $view.Output[0].Trim().ToUpperInvariant()
+    }
+    if (@("PUBLIC", "PRIVATE", "INTERNAL") -notcontains $value) {
+      $value = ""
+      $said = ([string]($view.Lines | Where-Object { $_.Trim() } | Select-Object -First 1)).Trim()
+      if ($said) {
+        $detail = "gh answered: $said"
+      }
+      else {
+        $detail = "gh ended with exit code $($view.ExitCode) and said nothing"
+      }
+    }
+  }
+  return New-Object PSObject -Property @{ Value = $value; Detail = $detail }
 }
 
 $root = Resolve-Path $ProjectRoot
@@ -147,11 +191,6 @@ try {
     )
   }
 
-  $target = @("remote '$allowed', branch '$branch'")
-  foreach ($url in $urls.Output) {
-    $target += "  " + (Hide-UrlCredential $url)
-  }
-
   # The coop paths a snapshot takes, found without staging anything.
   # "--no-optional-locks" keeps git from rewriting the index file with
   # refreshed timestamps while it looks.
@@ -163,6 +202,28 @@ try {
   if ($pending.Count -eq 0) {
     Write-Host "No coop changes to snapshot."
     exit 0
+  }
+
+  $target = @("remote '$allowed', branch '$branch'")
+  foreach ($url in $urls.Output) {
+    $shown = Hide-UrlCredential $url
+    $visibility = Get-RepositoryVisibility $shown
+    if ($visibility.Value -ceq "PUBLIC" -and -not $AllowPublic) {
+      Stop-Snapshot @(
+        "Refusing to snapshot: gh reports $shown as a PUBLIC repository.",
+        "The coop records, and every commit of branch '$branch' that is not there yet, would become public.",
+        "Point ccc.snapshotRemote at the remote of a private repository, or pass -AllowPublic if publishing them is intended."
+      )
+    }
+    if ($visibility.Value -ceq "PUBLIC") {
+      $target += "  $shown (PUBLIC, allowed by -AllowPublic)"
+    }
+    elseif ($visibility.Value) {
+      $target += "  $shown ($($visibility.Value), reported by gh)"
+    }
+    else {
+      $target += "  $shown (visibility could not be determined: $($visibility.Detail); the public check was skipped)"
+    }
   }
 
   if ($DryRun) {
