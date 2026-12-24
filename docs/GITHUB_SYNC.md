@@ -14,6 +14,20 @@ coop/
 
 Avoid committing raw data, PDFs, model outputs, secrets, or large generated directories.
 
+## Snapshot Script
+
+`scripts/ccc_push_snapshot.ps1` takes the snapshot. The README shows the commands.
+
+- It commits `coop/` only. Other changes in the project, staged or not, stay as they are.
+- It does not check what the files are. Everything under `coop/` that git does not ignore is committed. Keep raw data, PDFs and large files out of `coop/`, or ignore them with a rule that names the files, such as `coop/scratch/*.pdf`. A rule that covers `coop/` itself makes the script refuse.
+- It pushes the current branch to one remote. The operator names that remote once, inside the project, with `git config ccc.snapshotRemote <remote-name>`. The branch needs an upstream branch of the same name there. Otherwise the script refuses.
+- The push carries the branch. Commits made on it earlier go along, with every file in them. The script lists them before it pushes.
+- A remote that `gh` reports as public is refused unless the operator passes `-AllowPublic`. When `gh` cannot tell, the script says so and goes on.
+- `-DryRun` shows the commit and the push and changes nothing.
+- Exit code 0: the snapshot is pushed, or there was nothing to snapshot. Exit code 1: it is not pushed, because the script refused or the commit or the push failed. Report that; do not work around it.
+- A snapshot commit whose push failed stays on the local branch. The next run sends it, also when nothing new has changed under `coop/`.
+- The script does not pull. After an edit on GitHub, such as a command in `coop/operator/commands.md`, the push is rejected until the local branch is up to date.
+
 ## Suggested Commit Messages
 
 ```text
@@ -33,3 +47,4 @@ ccc: final summary
 
 Use private repos for operator visibility. Private does not mean safe for secrets. Never commit credentials.
 
+Do not use a clone of this protocol repo as the project folder, and do not name this repo as the snapshot remote. A project folder inside the clone belongs to the clone's git repository: its commits and its snapshots go wherever the protocol repo is pushed.
