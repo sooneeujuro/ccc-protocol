@@ -118,10 +118,10 @@ function Set-OriginFileUrl {
 }
 
 # Runs the snapshot script and checks that it refused: exit code 1, the
-# explanation, and not one changed file in the project, its .git folder or
-# the remotes.
+# explanation, none of the texts in $Absent, and not one changed file in the
+# project, its .git folder or the remotes.
 function Assert-Refusal {
-  param($Fixture, [string[]]$Expected, [string[]]$Arguments = @())
+  param($Fixture, [string[]]$Expected, [string[]]$Arguments = @(), [string[]]$Absent = @())
   $before = Get-TreeManifest $Fixture.Root
   $result = Invoke-Script $snapshotScript (@('-ProjectRoot', $Fixture.Project) + $Arguments)
   $after = Get-TreeManifest $Fixture.Root
@@ -129,6 +129,9 @@ function Assert-Refusal {
   Assert-Contains $result.Text 'Refusing to snapshot' 'the script says that it refuses'
   foreach ($needle in $Expected) {
     Assert-Contains $result.Text $needle 'the refusal explains itself'
+  }
+  foreach ($needle in $Absent) {
+    Assert-NotContains $result.Text $needle 'the refusal leaves this out'
   }
   Assert-Equal '' (Get-ManifestDifference $before $after) 'a refused snapshot changes no file'
 }
@@ -387,6 +390,40 @@ Test-Case 'refuses a remote that gh reports as public' {
   Assert-Contains $calls '--json visibility --jq .visibility' 'gh was asked for the visibility only'
   Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") @('-DryRun')
   Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote is as it was'
+}
+
+Test-Case 'a branch without an upstream gets no push command for a public remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", 'If the operator means to publish them, pass -AllowPublic') -Absent @('git push', '--set-upstream')
+  Assert-Contains (Get-FakeGhCalls) $url 'gh was asked about the push URL'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") @('-DryRun') -Absent @('git push', '--set-upstream')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
+
+  # The same when the branch has its upstream somewhere else.
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $null = Add-OtherRemote $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'branch.work.remote', 'elsewhere')
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") -Absent @('git push', '--set-upstream')
+}
+
+Test-Case 'the upstream refusal says what gh reports about the remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
+  Add-CoopChanges $fixture.Project
+  $command = "If the operator wants this branch there, this makes it the upstream, once:`n`n  git push --set-upstream origin side"
+  Assert-Refusal $fixture @("That remote is:`n  $url (visibility could not be determined: gh answered: stand-in gh: cannot tell; the public check was skipped)`n$command")
+  Set-FakeGhAnswer 'PRIVATE'
+  Assert-Refusal $fixture @("That remote is:`n  $url (PRIVATE, reported by gh)`n$command")
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("That remote is:`n  $url (PUBLIC, allowed by -AllowPublic)`n$command") @('-AllowPublic')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
 }
 
 Test-Case '-AllowPublic lets the snapshot go to a public remote' {

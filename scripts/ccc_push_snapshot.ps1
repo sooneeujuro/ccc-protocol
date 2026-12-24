@@ -18,12 +18,14 @@ would go, and it pushes nowhere else:
      "git push <remote> refs/heads/<branch>:refs/heads/<branch>", so push
      defaults configured elsewhere cannot send it to another place.
 
-  3. When there is something to snapshot, each push URL of that remote that
-     names a host (https://..., ssh://... or user@host:...) is looked up with
-     the GitHub CLI ("gh repo view <url> --json visibility"). A repository
-     that gh reports as PUBLIC is refused unless -AllowPublic is given. When
-     gh is not installed or cannot tell, the script says so and goes on: then
-     only the first two checks stand between the records and the wrong place.
+  3. When there is something to snapshot, and before the script tells how to
+     give a branch its upstream on that remote, each push URL of the remote
+     that names a host (https://..., ssh://... or user@host:...) is looked up
+     with the GitHub CLI ("gh repo view <url> --json visibility"). A
+     repository that gh reports as PUBLIC is refused unless -AllowPublic is
+     given. When gh is not installed or cannot tell, the script says so and
+     goes on: then only the first two checks stand between the records and
+     the wrong place.
 
 When one of these does not hold, the script prints what to do and ends with
 exit code 1, and nothing is staged, committed or pushed. A failing git commit
@@ -133,6 +135,35 @@ function Get-RepositoryVisibility {
   return New-Object PSObject -Property @{ Value = $value; Detail = $detail }
 }
 
+# One line per push URL of the snapshot remote, with what gh says about the
+# repository behind it. Ends the script when gh reports one of them as PUBLIC
+# and -AllowPublic was not given.
+function Get-DestinationLines {
+  param([string[]]$Urls, [string]$Branch, [bool]$AllowPublic)
+  $lines = @()
+  foreach ($url in $Urls) {
+    $shown = Hide-UrlCredential $url
+    $visibility = Get-RepositoryVisibility $shown
+    if ($visibility.Value -ceq "PUBLIC" -and -not $AllowPublic) {
+      Stop-Snapshot @(
+        "Refusing to snapshot: gh reports $shown as a PUBLIC repository.",
+        "The coop records, and every commit of branch '$Branch' that is not there yet, would become public.",
+        "Point ccc.snapshotRemote at the remote of a private repository. If the operator means to publish them, pass -AllowPublic."
+      )
+    }
+    if ($visibility.Value -ceq "PUBLIC") {
+      $lines += "  $shown (PUBLIC, allowed by -AllowPublic)"
+    }
+    elseif ($visibility.Value) {
+      $lines += "  $shown ($($visibility.Value), reported by gh)"
+    }
+    else {
+      $lines += "  $shown (visibility could not be determined: $($visibility.Detail); the public check was skipped)"
+    }
+  }
+  return $lines
+}
+
 $root = Resolve-Path $ProjectRoot
 Push-Location $root
 try {
@@ -192,15 +223,21 @@ try {
     else {
       $found = "has no upstream branch"
     }
-    Stop-Snapshot @(
+    # The command below publishes the whole branch, so the remote is looked
+    # up before the command is shown: a PUBLIC one is refused here, not after
+    # the operator has pushed to it.
+    $destination = @(Get-DestinationLines $urls.Output $branch $AllowPublic)
+    Stop-Snapshot (@(
       "Refusing to snapshot: branch '$branch' $found.",
       "A snapshot is pushed to branch '$branch' on remote '$allowed' (ccc.snapshotRemote) and nowhere else.",
+      "That remote is:"
+    ) + $destination + @(
       "If the operator wants this branch there, this makes it the upstream, once:",
       "",
       "  git push --set-upstream $allowed $branch",
       "",
       "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
-    )
+    ))
   }
 
   # The coop paths a snapshot takes, found without staging anything.
@@ -216,27 +253,7 @@ try {
     exit 0
   }
 
-  $target = @("remote '$allowed', branch '$branch'")
-  foreach ($url in $urls.Output) {
-    $shown = Hide-UrlCredential $url
-    $visibility = Get-RepositoryVisibility $shown
-    if ($visibility.Value -ceq "PUBLIC" -and -not $AllowPublic) {
-      Stop-Snapshot @(
-        "Refusing to snapshot: gh reports $shown as a PUBLIC repository.",
-        "The coop records, and every commit of branch '$branch' that is not there yet, would become public.",
-        "Point ccc.snapshotRemote at the remote of a private repository. If the operator means to publish them, pass -AllowPublic."
-      )
-    }
-    if ($visibility.Value -ceq "PUBLIC") {
-      $target += "  $shown (PUBLIC, allowed by -AllowPublic)"
-    }
-    elseif ($visibility.Value) {
-      $target += "  $shown ($($visibility.Value), reported by gh)"
-    }
-    else {
-      $target += "  $shown (visibility could not be determined: $($visibility.Detail); the public check was skipped)"
-    }
-  }
+  $target = @("remote '$allowed', branch '$branch'") + @(Get-DestinationLines $urls.Output $branch $AllowPublic)
 
   # The earlier commits of the branch that the push carries as well, as far
   # as this clone knows without asking the remote.
