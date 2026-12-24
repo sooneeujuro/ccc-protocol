@@ -21,7 +21,7 @@ foreach ($name in @("RUN_STATE.md", "STATUS_codex.md", "STATUS_claude.md")) {
   if (Test-Path $path) {
     Write-Host ""
     Write-Host "== $name =="
-    Get-Content $path -TotalCount 80
+    Get-Content $path -TotalCount 80 -Encoding UTF8
   }
 }
 
@@ -29,7 +29,7 @@ Write-Host ""
 Write-Host "== Recent chat =="
 $chat = Join-Path $coop "chat.md"
 if (Test-Path $chat) {
-  Get-Content $chat -Tail 20
+  Get-Content $chat -Tail 20 -Encoding UTF8
 }
 
 Write-Host ""
