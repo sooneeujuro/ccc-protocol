@@ -14,9 +14,12 @@ would go, and it pushes nowhere else:
        git config ccc.snapshotRemote <remote-name>
 
   2. The current branch must have an upstream branch of the same name on that
-     remote. The push names both sides,
-     "git push <remote> refs/heads/<branch>:refs/heads/<branch>", so push
-     defaults configured elsewhere cannot send it to another place.
+     remote. The push names both sides and sends the branch alone,
+     "git push --no-follow-tags --recurse-submodules=no <remote>
+     refs/heads/<branch>:refs/heads/<branch>", so push settings configured
+     elsewhere cannot send it to another place, and no tag and no submodule
+     is pushed along. A project that has git check its submodules before a
+     push (push.recurseSubmodules set to "check") keeps that check.
 
   3. When there is something to snapshot, and before the script tells how to
      give a branch its upstream on that remote, each push URL of the remote
@@ -307,7 +310,16 @@ try {
     Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
   }
 
-  $push = Invoke-Native git @("push", $allowed, "refs/heads/${branch}:refs/heads/${branch}")
+  # The branch alone: push settings can add annotated tags (push.followTags)
+  # and push submodules to remotes of their own (push.recurseSubmodules,
+  # submodule.recurse), which nobody named or checked. Only "check", which
+  # pushes nothing and can stop a push, is kept when the project asked for it.
+  $submodules = "no"
+  $configured = (Invoke-Native git @("config", "--get", "push.recurseSubmodules")).Output
+  if ($configured.Count -gt 0 -and $configured[0] -ceq "check") {
+    $submodules = "check"
+  }
+  $push = Invoke-Native git @("push", "--no-follow-tags", "--recurse-submodules=$submodules", $allowed, "refs/heads/${branch}:refs/heads/${branch}")
   foreach ($line in $push.Lines) { Write-Host $line }
   if ($push.ExitCode -ne 0) {
     Stop-Snapshot @(

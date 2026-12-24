@@ -105,6 +105,28 @@ function Add-OtherRemote {
   return $other
 }
 
+# Gives the project a submodule "library" with a bare repository of its own,
+# one commit in the submodule that this repository does not have yet, and a
+# project commit that points at it. Returns the submodule's bare repository.
+function Add-SubmoduleWithUnpushedCommit {
+  param($Fixture)
+  $project = $Fixture.Project
+  $library = Join-Path $Fixture.Root 'library.git'
+  $null = Invoke-Git @('clone', '--quiet', '--bare', $Fixture.Remote, $library)
+  $null = Invoke-Git @('-C', $project, 'submodule', '--quiet', 'add', '-b', 'work', $library, 'library')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'add the library')
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', 'origin', 'work')
+  $checkout = Join-Path $project 'library'
+  $null = Invoke-Git @('-C', $checkout, 'config', 'user.name', 'CCC Test')
+  $null = Invoke-Git @('-C', $checkout, 'config', 'user.email', 'ccc-test@example.invalid')
+  Write-Utf8File (Join-Path $checkout 'lib.txt') "synthetic library work`n"
+  $null = Invoke-Git @('-C', $checkout, 'add', 'lib.txt')
+  $null = Invoke-Git @('-C', $checkout, 'commit', '--quiet', '-m', 'synthetic library commit')
+  $null = Invoke-Git @('-C', $project, 'add', 'library')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'move the library pointer')
+  return $library
+}
+
 # Gives "origin" the file:// URL of the same bare repository. The snapshot
 # script asks gh about an address of that form, while git keeps pushing to
 # the local folder. Returns the URL.
@@ -287,6 +309,53 @@ Test-Case 'pushes to the named remote even when push defaults point elsewhere' {
   Assert-Contains $result.Text "Pushing to: remote 'origin', branch 'work'" 'the snapshot names its target'
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the named remote'
   Assert-Equal '' (Get-RemoteBranches $other) 'nothing reached the other remote'
+}
+
+Test-Case 'pushes no tag when push.followTags is set' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $null = Invoke-Git @('-C', $project, 'config', 'push.followTags', 'true')
+  $null = Invoke-Git @('-C', $project, 'tag', '--annotate', '-m', 'synthetic annotated tag', 'synthetic-tag')
+  Add-CoopChanges $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+  $remoteTags = @(Invoke-Git @('--git-dir', $fixture.Remote, 'for-each-ref', '--format=%(refname:short)', 'refs/tags')) -join ','
+  Assert-Equal '' $remoteTags 'no tag reached the remote'
+}
+
+Test-Case 'pushes no submodule when push settings ask for it' {
+  foreach ($setting in @('push.recurseSubmodules=on-demand', 'push.recurseSubmodules=only', 'submodule.recurse=true')) {
+    $fixture = New-TestProject
+    $project = $fixture.Project
+    $library = Add-SubmoduleWithUnpushedCommit $fixture
+    $libraryBefore = Get-RemoteHead $library
+    $name, $value = $setting -split '='
+    $null = Invoke-Git @('-C', $project, 'config', $name, $value)
+    Add-CoopChanges $project
+
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+    Assert-Equal 0 $result.ExitCode ("snapshot exits zero with ${setting}: " + $result.Text)
+    Assert-Equal $libraryBefore (Get-RemoteHead $library) "the repository of the submodule received nothing with $setting"
+    Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) "the snapshot commit is on the named remote with $setting"
+  }
+}
+
+Test-Case 'a submodule check that the project asked git for still stops the push' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $library = Add-SubmoduleWithUnpushedCommit $fixture
+  $libraryBefore = Get-RemoteHead $library
+  $remoteBefore = Get-RemoteHead $fixture.Remote
+  $null = Invoke-Git @('-C', $project, 'config', 'push.recurseSubmodules', 'check')
+  Add-CoopChanges $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $result.ExitCode ('a push that git refuses exits with code 1: ' + $result.Text)
+  Assert-Contains $result.Text 'git push failed' 'the script says what failed'
+  Assert-Equal $libraryBefore (Get-RemoteHead $library) 'the repository of the submodule received nothing'
+  Assert-Equal $remoteBefore (Get-RemoteHead $fixture.Remote) 'the named remote received nothing'
 }
 
 Test-Case '-DryRun names the remote, the branch and the URL it would push to' {
