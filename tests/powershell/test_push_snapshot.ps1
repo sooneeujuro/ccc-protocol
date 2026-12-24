@@ -442,6 +442,21 @@ Test-Case 'says so and goes on when gh cannot tell the visibility' {
   Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
 }
 
+Test-Case 'says so and goes on when gh fails without a word' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer '' -Silent
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text "$url (visibility could not be determined: gh ended with exit code 1 and said nothing; the public check was skipped)" 'the dry run says that gh gave no answer'
+  Assert-Contains (Get-FakeGhCalls) $url 'gh was asked about the push URL'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'gh ended with exit code 1 and said nothing; the public check was skipped' 'the snapshot says that gh gave no answer'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
 Test-Case 'says so and goes on when gh answers something unexpected' {
   $fixture = New-TestProject
   $null = Set-OriginFileUrl $fixture

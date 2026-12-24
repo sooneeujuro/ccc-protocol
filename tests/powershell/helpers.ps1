@@ -172,7 +172,8 @@ function Invoke-Git {
 # Puts a stand-in for the GitHub CLI first on PATH, so that no test asks the
 # real gh, or the network, about a repository. The stand-in appends its
 # arguments to the file named by CCC_TEST_GH_LOG and prints the text in
-# CCC_TEST_GH_ANSWER. With no answer set it fails, like a gh that cannot tell.
+# CCC_TEST_GH_ANSWER. With no answer set it fails, like a gh that cannot tell,
+# and with CCC_TEST_GH_SILENT set it fails without printing anything.
 function Use-FakeGh {
   $bin = New-TempRoot
   $shell = @(
@@ -181,6 +182,9 @@ function Use-FakeGh {
     'if [ -n "$CCC_TEST_GH_ANSWER" ]; then',
     '  printf ''%s\n'' "$CCC_TEST_GH_ANSWER"',
     '  exit 0',
+    'fi',
+    'if [ -n "$CCC_TEST_GH_SILENT" ]; then',
+    '  exit 1',
     'fi',
     'echo "stand-in gh: cannot tell" 1>&2',
     'exit 1',
@@ -193,6 +197,7 @@ function Use-FakeGh {
     '  echo %CCC_TEST_GH_ANSWER%',
     '  exit /b 0',
     ')',
+    'if not "%CCC_TEST_GH_SILENT%"=="" exit /b 1',
     '1>&2 echo stand-in gh: cannot tell',
     'exit /b 1',
     ''
@@ -210,10 +215,13 @@ function Use-FakeGh {
 }
 
 # Sets what the stand-in gh answers from now on and forgets its earlier calls.
-# An empty answer makes it fail.
+# An empty answer makes it fail, with -Silent without a word.
 function Set-FakeGhAnswer {
-  param([string]$Answer)
+  param([string]$Answer, [switch]$Silent)
   Set-TestEnvironment 'CCC_TEST_GH_ANSWER' $Answer
+  $quiet = ''
+  if ($Silent) { $quiet = '1' }
+  Set-TestEnvironment 'CCC_TEST_GH_SILENT' $quiet
   if (Test-Path -LiteralPath $env:CCC_TEST_GH_LOG) {
     Remove-Item -LiteralPath $env:CCC_TEST_GH_LOG -Force
   }

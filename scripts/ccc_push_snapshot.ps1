@@ -121,9 +121,9 @@ function Get-RepositoryVisibility {
     }
     if (@("PUBLIC", "PRIVATE", "INTERNAL") -notcontains $value) {
       $value = ""
-      $said = ([string]($view.Lines | Where-Object { $_.Trim() } | Select-Object -First 1)).Trim()
-      if ($said) {
-        $detail = "gh answered: $said"
+      $said = @($view.Lines | Where-Object { $_.Trim() })
+      if ($said.Count -gt 0) {
+        $detail = "gh answered: $($said[0].Trim())"
       }
       else {
         $detail = "gh ended with exit code $($view.ExitCode) and said nothing"
