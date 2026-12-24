@@ -96,7 +96,9 @@ function Stop-Snapshot {
 }
 
 # A URL as it may be printed: without the user name and password that
-# "scheme://user:password@host/path" can carry.
+# "scheme://user:password@host/path" can carry. Git configuration can hold
+# such a URL where a remote name is expected ("git push -u <url>" stores one
+# as the upstream of a branch), so those values pass through here as well.
 function Hide-UrlCredential {
   param([string]$Url)
   return ($Url -replace '^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@', '$1')
@@ -209,7 +211,7 @@ try {
   $urls = Invoke-Native git @("remote", "get-url", "--push", "--all", $allowed)
   if ($urls.ExitCode -ne 0 -or $urls.Output.Count -eq 0) {
     Stop-Snapshot @(
-      "Refusing to snapshot: ccc.snapshotRemote names '$allowed', but this project has no remote with that name.",
+      "Refusing to snapshot: ccc.snapshotRemote names '$(Hide-UrlCredential $allowed)', but this project has no remote with that name.",
       "Remotes of this project: $remoteNames"
     )
   }
@@ -218,7 +220,7 @@ try {
   $upstreamRef = [string]((Invoke-Native git @("config", "--get", "branch.$branch.merge")).Output | Select-Object -First 1)
   if ($upstreamRemote -cne $allowed -or $upstreamRef -cne "refs/heads/$branch") {
     if ($upstreamRemote -and $upstreamRef) {
-      $found = "has '$upstreamRef' on remote '$upstreamRemote' as its upstream"
+      $found = "has '$upstreamRef' on remote '$(Hide-UrlCredential $upstreamRemote)' as its upstream"
     }
     else {
       $found = "has no upstream branch"

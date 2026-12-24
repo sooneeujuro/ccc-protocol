@@ -336,6 +336,23 @@ Test-Case 'a user name and password in the push URL are not printed' {
   Assert-NotContains $calls 'synthetic' 'the credentials are not handed to gh'
 }
 
+Test-Case 'a user name and password in the upstream of a branch are not printed' {
+  # "git push -u <url>" stores the URL as the upstream remote of the branch.
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'branch.work.remote', 'https://synthetic-user:synthetic-secret@example.invalid/owner/records.git')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("branch 'work' has 'refs/heads/work' on remote 'https://example.invalid/owner/records.git' as its upstream") -Absent @('synthetic-secret', 'synthetic-user')
+}
+
+Test-Case 'a user name and password in ccc.snapshotRemote are not printed' {
+  # A URL where the setting expects the name of a remote.
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'ccc.snapshotRemote', 'https://synthetic-user:synthetic-secret@example.invalid/owner/records.git')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("ccc.snapshotRemote names 'https://example.invalid/owner/records.git', but this project has no remote with that name") -Absent @('synthetic-secret', 'synthetic-user')
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
+}
+
 Test-Case 'a failing commit ends the snapshot before the push' {
   $fixture = New-TestProject
   $project = $fixture.Project
