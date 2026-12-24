@@ -9,7 +9,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$script:repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $script:shellPath = (Get-Process -Id $PID).Path
 $script:onWindows = ($env:OS -eq 'Windows_NT')
 $script:assertCount = 0
@@ -110,6 +110,17 @@ function Get-TreeManifest {
   return (@($rows | Sort-Object) -join "`n")
 }
 
+# The rows that two tree manifests do not share, as a single string. Empty
+# when the trees are identical.
+function Get-ManifestDifference {
+  param([string]$Before, [string]$After)
+  $old = @($Before -split "`n")
+  $new = @($After -split "`n")
+  $rows = @($old | Where-Object { $new -notcontains $_ } | ForEach-Object { 'before: ' + $_ })
+  $rows += @($new | Where-Object { $old -notcontains $_ } | ForEach-Object { 'after: ' + $_ })
+  return ($rows -join "`n")
+}
+
 # Runs a script the way an operator does: in a new PowerShell process with
 # -File. Returns the exit code and stdout plus stderr as one text.
 function Invoke-Script {
@@ -156,4 +167,85 @@ function Invoke-Git {
     throw ('TEST_GIT_FAILED: git ' + ($Arguments -join ' ') + "`n" + (@($output | ForEach-Object { [string]$_ }) -join "`n"))
   }
   return @($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+}
+
+# Puts a stand-in for the GitHub CLI first on PATH, so that no test asks the
+# real gh, or the network, about a repository. The stand-in appends its
+# arguments to the file named by CCC_TEST_GH_LOG and prints the text in
+# CCC_TEST_GH_ANSWER. With no answer set it fails, like a gh that cannot tell,
+# and with CCC_TEST_GH_SILENT set it fails without printing anything.
+function Use-FakeGh {
+  $bin = New-TempRoot
+  $shell = @(
+    '#!/bin/sh',
+    'printf ''%s\n'' "$*" >> "$CCC_TEST_GH_LOG"',
+    'if [ -n "$CCC_TEST_GH_ANSWER" ]; then',
+    '  printf ''%s\n'' "$CCC_TEST_GH_ANSWER"',
+    '  exit 0',
+    'fi',
+    'if [ -n "$CCC_TEST_GH_SILENT" ]; then',
+    '  exit 1',
+    'fi',
+    'echo "stand-in gh: cannot tell" 1>&2',
+    'exit 1',
+    ''
+  )
+  $batch = @(
+    '@echo off',
+    '>>"%CCC_TEST_GH_LOG%" echo %*',
+    'if not "%CCC_TEST_GH_ANSWER%"=="" (',
+    '  echo %CCC_TEST_GH_ANSWER%',
+    '  exit /b 0',
+    ')',
+    'if not "%CCC_TEST_GH_SILENT%"=="" exit /b 1',
+    '1>&2 echo stand-in gh: cannot tell',
+    'exit /b 1',
+    ''
+  )
+  if ($script:onWindows) {
+    Write-Utf8File (Join-Path $bin 'gh.cmd') ($batch -join "`r`n")
+  }
+  else {
+    Write-Utf8File (Join-Path $bin 'gh') ($shell -join "`n")
+    & chmod +x (Join-Path $bin 'gh')
+  }
+  Set-TestEnvironment 'PATH' ($bin + [System.IO.Path]::PathSeparator + $env:PATH)
+  Set-TestEnvironment 'CCC_TEST_GH_LOG' (Join-Path $bin 'gh-calls.log')
+  Set-FakeGhAnswer ''
+}
+
+# Sets what the stand-in gh answers from now on and forgets its earlier calls.
+# An empty answer makes it fail, with -Silent without a word.
+function Set-FakeGhAnswer {
+  param([string]$Answer, [switch]$Silent)
+  Set-TestEnvironment 'CCC_TEST_GH_ANSWER' $Answer
+  $quiet = ''
+  if ($Silent) { $quiet = '1' }
+  Set-TestEnvironment 'CCC_TEST_GH_SILENT' $quiet
+  if (Test-Path -LiteralPath $env:CCC_TEST_GH_LOG) {
+    Remove-Item -LiteralPath $env:CCC_TEST_GH_LOG -Force
+  }
+}
+
+# The argument lines the stand-in gh has received since the last answer was
+# set, as one text.
+function Get-FakeGhCalls {
+  if (-not (Test-Path -LiteralPath $env:CCC_TEST_GH_LOG)) { return '' }
+  return [System.IO.File]::ReadAllText($env:CCC_TEST_GH_LOG, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# A PATH that offers git and nothing else, or an empty string when gh cannot
+# be hidden that way on this machine.
+function Get-PathWithoutGh {
+  $git = @(Get-Command git -CommandType Application)[0].Path
+  if ($script:onWindows) {
+    $folder = Split-Path -Parent $git
+    foreach ($name in @('gh.exe', 'gh.cmd', 'gh.bat')) {
+      if (Test-Path -LiteralPath (Join-Path $folder $name)) { return '' }
+    }
+    return $folder
+  }
+  $bin = New-TempRoot
+  $null = New-Item -ItemType SymbolicLink -Path (Join-Path $bin 'git') -Target $git
+  return $bin
 }

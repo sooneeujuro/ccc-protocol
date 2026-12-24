@@ -1,7 +1,8 @@
 # Regression tests for scripts/ccc_push_snapshot.ps1.
 #
 # Every case builds a throwaway project with a local bare repository as its
-# remote, so nothing here talks to a network.
+# remote, and a stand-in answers for the GitHub CLI, so nothing here talks to
+# a network.
 
 . (Join-Path $PSScriptRoot 'helpers.ps1')
 
@@ -9,10 +10,13 @@ $installScript = Join-Path $repoRoot 'scripts\install-ccc.ps1'
 $snapshotScript = Join-Path $repoRoot 'scripts\ccc_push_snapshot.ps1'
 
 Use-IsolatedGit
+Use-FakeGh
 
-# A project on branch "work" with coop installed, one commit, and that commit
-# pushed to the bare repository "origin".
+# A project on branch "work" with coop installed, one commit, that commit
+# pushed to the bare repository "origin", and "origin" named as the remote
+# for coop records. The stand-in gh starts out unable to tell anything.
 function New-TestProject {
+  Set-FakeGhAnswer ''
   $root = New-TempRoot
   $remote = Join-Path $root 'remote.git'
   $project = Join-Path $root 'project'
@@ -28,6 +32,7 @@ function New-TestProject {
   $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'base')
   $null = Invoke-Git @('-C', $project, 'remote', 'add', 'origin', $remote)
   $null = Invoke-Git @('-C', $project, 'push', '--quiet', '--set-upstream', 'origin', 'work')
+  $null = Invoke-Git @('-C', $project, 'config', 'ccc.snapshotRemote', 'origin')
   return New-Object PSObject -Property @{ Root = $root; Project = $project; Remote = $remote }
 }
 
@@ -49,6 +54,32 @@ function Add-UnrelatedWork {
   Write-Utf8File (Join-Path $Project 'draft.txt') "unrelated untracked draft`n"
 }
 
+# Every way a coop path can differ from the last commit: modified, new,
+# deleted, staged by hand, ignored, and touched without a change of content.
+function Add-MixedCoopChanges {
+  param([string]$Project)
+  $coop = Join-Path $Project 'coop'
+  Add-CoopChanges $Project
+  Remove-Item -LiteralPath (Join-Path (Join-Path $coop 'inbox_codex') '.gitkeep') -Force
+  Write-Utf8File (Join-Path (Join-Path $coop 'inbox_claude') '002_task.md') "synthetic task`n"
+  $null = Invoke-Git @('-C', $Project, 'add', 'coop/inbox_claude/002_task.md')
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $Project '.git') 'info') 'exclude') "coop/scratch/ignored.tmp`n"
+  Write-Utf8File (Join-Path (Join-Path $coop 'scratch') 'ignored.tmp') "ignored scratch file`n"
+  (Get-Item -LiteralPath (Join-Path $coop 'PROTOCOL.md')).LastWriteTime = (Get-Date '2030-01-01T00:00:00')
+}
+
+# The coop paths named in a snapshot listing, sorted. A listing line is a
+# path, with or without a two-letter git status in front of it.
+function Get-ListedCoopPaths {
+  param([string]$Text)
+  $paths = @()
+  foreach ($line in ($Text -split "`n")) {
+    if ($line -match '^(?:[ MADRCU?]{2} )?(coop/\S+)$') { $paths += $Matches[1] }
+  }
+  [Array]::Sort($paths, [System.StringComparer]::Ordinal)
+  return $paths
+}
+
 function Get-Head {
   param([string]$Project)
   return [string](@(Invoke-Git @('-C', $Project, 'rev-parse', 'HEAD'))[0])
@@ -57,6 +88,128 @@ function Get-Head {
 function Get-RemoteHead {
   param([string]$Remote, [string]$Branch = 'work')
   return [string](@(Invoke-Git @('--git-dir', $Remote, 'rev-parse', "refs/heads/$Branch"))[0])
+}
+
+# The branch names of a bare repository, comma separated.
+function Get-RemoteBranches {
+  param([string]$Remote)
+  return (@(Invoke-Git @('--git-dir', $Remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')) -join ',')
+}
+
+# A second bare repository next to the project, added as remote "elsewhere".
+function Add-OtherRemote {
+  param($Fixture)
+  $other = Join-Path $Fixture.Root 'elsewhere.git'
+  $null = Invoke-Git @('init', '--quiet', '--bare', $other)
+  $null = Invoke-Git @('-C', $Fixture.Project, 'remote', 'add', 'elsewhere', $other)
+  return $other
+}
+
+# Gives the project a submodule "library" with a bare repository of its own,
+# one commit in the submodule that this repository does not have yet, and a
+# project commit that points at it. Returns the submodule's bare repository.
+function Add-SubmoduleWithUnpushedCommit {
+  param($Fixture)
+  $project = $Fixture.Project
+  $library = Join-Path $Fixture.Root 'library.git'
+  $null = Invoke-Git @('clone', '--quiet', '--bare', $Fixture.Remote, $library)
+  $null = Invoke-Git @('-C', $project, 'submodule', '--quiet', 'add', '-b', 'work', $library, 'library')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'add the library')
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', 'origin', 'work')
+  $checkout = Join-Path $project 'library'
+  $null = Invoke-Git @('-C', $checkout, 'config', 'user.name', 'CCC Test')
+  $null = Invoke-Git @('-C', $checkout, 'config', 'user.email', 'ccc-test@example.invalid')
+  Write-Utf8File (Join-Path $checkout 'lib.txt') "synthetic library work`n"
+  $null = Invoke-Git @('-C', $checkout, 'add', 'lib.txt')
+  $null = Invoke-Git @('-C', $checkout, 'commit', '--quiet', '-m', 'synthetic library commit')
+  $null = Invoke-Git @('-C', $project, 'add', 'library')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'move the library pointer')
+  return $library
+}
+
+# Gives "origin" the file:// URL of the same bare repository. The snapshot
+# script asks gh about an address of that form, while git keeps pushing to
+# the local folder. Returns the URL.
+function Set-OriginFileUrl {
+  param($Fixture)
+  $path = $Fixture.Remote.Replace('\', '/')
+  if (-not $path.StartsWith('/')) { $path = '/' + $path }
+  $url = 'file://' + $path
+  $null = Invoke-Git @('-C', $Fixture.Project, 'remote', 'set-url', 'origin', $url)
+  return $url
+}
+
+# Runs the snapshot script and checks that it refused: exit code 1, the
+# explanation, none of the texts in $Absent, and not one changed file in the
+# project, its .git folder or the remotes.
+function Assert-Refusal {
+  param($Fixture, [string[]]$Expected, [string[]]$Arguments = @(), [string[]]$Absent = @())
+  $before = Get-TreeManifest $Fixture.Root
+  $result = Invoke-Script $snapshotScript (@('-ProjectRoot', $Fixture.Project) + $Arguments)
+  $after = Get-TreeManifest $Fixture.Root
+  Assert-Equal 1 $result.ExitCode ('a refused snapshot exits with code 1: ' + $result.Text)
+  Assert-Contains $result.Text 'Refusing to snapshot' 'the script says that it refuses'
+  foreach ($needle in $Expected) {
+    Assert-Contains $result.Text $needle 'the refusal explains itself'
+  }
+  foreach ($needle in $Absent) {
+    Assert-NotContains $result.Text $needle 'the refusal leaves this out'
+  }
+  Assert-Equal '' (Get-ManifestDifference $before $after) 'a refused snapshot changes no file'
+}
+
+Test-Case 'snapshots the project that -ProjectRoot names when the name has square brackets' {
+  # Two projects with coop changes. The script is started inside one and
+  # asked for the other, whose folder has square brackets in its name.
+  $here = New-TestProject
+  $asked = New-TestProject
+  $project = Join-Path $asked.Root 'records [v2]'
+  [System.IO.Directory]::Move($asked.Project, $project)
+  Add-CoopChanges $here.Project
+  Add-CoopChanges $project
+  $hereBefore = Get-TreeManifest $here.Root
+  $before = Get-Head $project
+
+  Push-Location -LiteralPath $here.Project
+  try {
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal '' (Get-ManifestDifference $hereBefore (Get-TreeManifest $here.Root)) 'the project the script was started in, and its remote, are untouched'
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD')) -join ','
+  Assert-Equal 'coop/chat.md,coop/reports/001_report.md' $committed 'the snapshot commit is in the project that was asked for'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $asked.Remote) 'the snapshot commit is on the remote of that project'
+
+  # The same folder named by a relative path.
+  Add-CoopChanges $project
+  Push-Location -LiteralPath $asked.Root
+  try {
+    $dry = Invoke-Script $snapshotScript @('-ProjectRoot', 'records [v2]', '-DryRun')
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero for a relative path: ' + $dry.Text)
+  Assert-Contains $dry.Text 'coop/chat.md' 'the dry run lists the change of the project that was asked for'
+  Assert-Contains $dry.Text $asked.Remote 'the dry run names the remote of that project'
+}
+
+Test-Case 'a -ProjectRoot that does not exist ends the script before anything else' {
+  $here = New-TestProject
+  Add-CoopChanges $here.Project
+  $hereBefore = Get-TreeManifest $here.Root
+  Push-Location -LiteralPath $here.Project
+  try {
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', (Join-Path $here.Root 'no such [folder]'))
+  }
+  finally {
+    Pop-Location
+  }
+  Assert-Equal 1 $result.ExitCode ('a missing project folder exits with code 1: ' + $result.Text)
+  Assert-Equal '' (Get-ManifestDifference $hereBefore (Get-TreeManifest $here.Root)) 'the project the script was started in, and its remote, are untouched'
 }
 
 Test-Case 'snapshot commits coop paths only' {
@@ -92,6 +245,481 @@ Test-Case 'files staged outside coop are not a snapshot on their own' {
   Assert-Equal $before (Get-RemoteHead $fixture.Remote) 'nothing is pushed'
   $staged = @(Invoke-Git @('-C', $project, 'diff', '--cached', '--name-only')) -join ','
   Assert-Equal 'notes.txt' $staged 'the unrelated file is still staged'
+}
+
+Test-Case '-DryRun leaves the project, its index and the remote untouched' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Add-MixedCoopChanges $project
+  Add-UnrelatedWork $project
+  $stagedBefore = @(Invoke-Git @('-C', $project, 'diff', '--cached', '--name-only')) -join ','
+  $indexFile = Join-Path (Join-Path $project '.git') 'index'
+  $indexBefore = Get-FileSha256 $indexFile
+  $before = Get-TreeManifest $fixture.Root
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  $after = Get-TreeManifest $fixture.Root
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'Dry run.' 'dry run announces itself'
+  Assert-Equal $indexBefore (Get-FileSha256 $indexFile) 'the index file is byte-identical'
+  Assert-Equal '' (Get-ManifestDifference $before $after) 'no file of the project, its .git folder or the remote changed'
+  $stagedAfter = @(Invoke-Git @('-C', $project, 'diff', '--cached', '--name-only')) -join ','
+  Assert-Equal 'coop/inbox_claude/002_task.md,notes.txt' $stagedBefore 'fixture has one coop file and one other file staged'
+  Assert-Equal $stagedBefore $stagedAfter 'the dry run staged nothing'
+}
+
+Test-Case '-DryRun lists exactly the coop paths the snapshot then commits' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Add-MixedCoopChanges $project
+  Add-UnrelatedWork $project
+  $before = Get-Head $project
+
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  $listed = @(Get-ListedCoopPaths $dry.Text) -join ','
+  Assert-Equal 'coop/chat.md,coop/inbox_claude/002_task.md,coop/inbox_codex/.gitkeep,coop/reports/001_report.md' $listed 'dry run lists the changed coop paths and nothing else'
+  foreach ($other in @('notes.txt', 'draft.txt', 'app.txt', 'ignored.tmp', 'PROTOCOL.md')) {
+    Assert-NotContains $dry.Text $other "dry run does not mention $other"
+  }
+  Assert-Equal $before (Get-Head $project) 'the dry run created no commit'
+
+  $real = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $real.ExitCode ('snapshot exits zero: ' + $real.Text)
+  $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD'))
+  [Array]::Sort($committed, [System.StringComparer]::Ordinal)
+  Assert-Equal $listed ($committed -join ',') 'the snapshot commits exactly what the dry run listed'
+}
+
+Test-Case 'refuses until the project names a remote for its coop records' {
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', '--unset', 'ccc.snapshotRemote')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>', 'Remotes of this project: origin', 'every file committed on the branch, not only coop', 'The operator names the remote')
+  Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>') @('-DryRun')
+}
+
+Test-Case 'a remote named only in the global git configuration does not count' {
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', '--unset', 'ccc.snapshotRemote')
+  Add-CoopChanges $fixture.Project
+  $null = Invoke-Git @('config', '--file', $env:GIT_CONFIG_GLOBAL, 'ccc.snapshotRemote', 'origin')
+  try {
+    Assert-Refusal $fixture @('git config ccc.snapshotRemote <remote-name>')
+  }
+  finally {
+    $null = Invoke-Git @('config', '--file', $env:GIT_CONFIG_GLOBAL, '--unset', 'ccc.snapshotRemote')
+  }
+}
+
+Test-Case 'refuses when the named remote does not exist' {
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'ccc.snapshotRemote', 'records')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("ccc.snapshotRemote names 'records'", 'Remotes of this project: origin')
+}
+
+Test-Case 'refuses a branch without an upstream and says how to set one' {
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("branch 'side' has no upstream branch", 'git push --set-upstream origin side', 'sends the whole branch with every file committed on it, not only coop', 'If the operator wants this branch there')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
+}
+
+Test-Case 'refuses when the upstream is on another remote' {
+  $fixture = New-TestProject
+  $other = Add-OtherRemote $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'branch.work.remote', 'elsewhere')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("on remote 'elsewhere'", 'git push --set-upstream origin work')
+  Assert-Equal '' (Get-RemoteBranches $other) 'nothing reached the other remote'
+}
+
+Test-Case 'refuses when the upstream branch has another name' {
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'feature', '--track', 'origin/work')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("branch 'feature' has 'refs/heads/work' on remote 'origin' as its upstream", 'git push --set-upstream origin feature')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
+}
+
+Test-Case 'refuses on a detached HEAD' {
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '--detach')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @('is not on a branch')
+}
+
+Test-Case 'refuses when an ignore rule of the project covers coop' {
+  # coop ignored and no longer tracked: no change under it ever shows up.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Write-Utf8File (Join-Path $project '.gitignore') "coop/`n"
+  $null = Invoke-Git @('-C', $project, 'rm', '-r', '--quiet', '--cached', 'coop')
+  $null = Invoke-Git @('-C', $project, 'add', '.gitignore')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'ignore coop')
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', 'origin', 'work')
+  Add-CoopChanges $project
+  Assert-Refusal $fixture @('an ignore rule of this project covers the coop folder', "The rule (file:line:pattern):`n  .gitignore:1:coop/`n", 'is for the operator to decide') -Absent @('No coop changes to snapshot.')
+  Assert-Refusal $fixture @('  .gitignore:1:coop/') @('-DryRun') -Absent @('No coop changes to snapshot.')
+}
+
+Test-Case 'refuses an ignored coop folder even when its files are tracked' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $project '.git') 'info') 'exclude') "/coop`n"
+  Add-CoopChanges $project
+  Assert-Refusal $fixture @('an ignore rule of this project covers the coop folder', 'info/exclude:1:/coop')
+}
+
+Test-Case 'an ignore rule that re-includes coop does not stop the snapshot' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $project '.git') 'info') 'exclude') "/*`n!/coop/`n"
+  Add-CoopChanges $project
+  $before = Get-Head $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD')) -join ','
+  Assert-Equal 'coop/chat.md,coop/reports/001_report.md' $committed 'the snapshot commit holds the coop changes'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'pushes to the named remote even when push defaults point elsewhere' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $other = Add-OtherRemote $fixture
+  $null = Invoke-Git @('-C', $project, 'config', 'remote.pushDefault', 'elsewhere')
+  Add-CoopChanges $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "Pushing to: remote 'origin', branch 'work'" 'the snapshot names its target'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the named remote'
+  Assert-Equal '' (Get-RemoteBranches $other) 'nothing reached the other remote'
+}
+
+Test-Case 'pushes no tag when push.followTags is set' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $null = Invoke-Git @('-C', $project, 'config', 'push.followTags', 'true')
+  $null = Invoke-Git @('-C', $project, 'tag', '--annotate', '-m', 'synthetic annotated tag', 'synthetic-tag')
+  Add-CoopChanges $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+  $remoteTags = @(Invoke-Git @('--git-dir', $fixture.Remote, 'for-each-ref', '--format=%(refname:short)', 'refs/tags')) -join ','
+  Assert-Equal '' $remoteTags 'no tag reached the remote'
+}
+
+Test-Case 'pushes no submodule when push settings ask for it' {
+  foreach ($setting in @('push.recurseSubmodules=on-demand', 'push.recurseSubmodules=only', 'submodule.recurse=true')) {
+    $fixture = New-TestProject
+    $project = $fixture.Project
+    $library = Add-SubmoduleWithUnpushedCommit $fixture
+    $libraryBefore = Get-RemoteHead $library
+    $name, $value = $setting -split '='
+    $null = Invoke-Git @('-C', $project, 'config', $name, $value)
+    Add-CoopChanges $project
+
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+    Assert-Equal 0 $result.ExitCode ("snapshot exits zero with ${setting}: " + $result.Text)
+    Assert-Equal $libraryBefore (Get-RemoteHead $library) "the repository of the submodule received nothing with $setting"
+    Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) "the snapshot commit is on the named remote with $setting"
+  }
+}
+
+Test-Case 'a submodule check that the project asked git for still stops the push' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $library = Add-SubmoduleWithUnpushedCommit $fixture
+  $libraryBefore = Get-RemoteHead $library
+  $remoteBefore = Get-RemoteHead $fixture.Remote
+  $null = Invoke-Git @('-C', $project, 'config', 'push.recurseSubmodules', 'check')
+  Add-CoopChanges $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $result.ExitCode ('a push that git refuses exits with code 1: ' + $result.Text)
+  Assert-Contains $result.Text 'git push failed' 'the script says what failed'
+  Assert-Equal $libraryBefore (Get-RemoteHead $library) 'the repository of the submodule received nothing'
+  Assert-Equal $remoteBefore (Get-RemoteHead $fixture.Remote) 'the named remote received nothing'
+}
+
+Test-Case '-DryRun names the remote, the branch and the URL it would push to' {
+  $fixture = New-TestProject
+  Add-CoopChanges $fixture.Project
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "Would push to: remote 'origin', branch 'work'" 'the dry run names remote and branch'
+  Assert-Contains $result.Text $fixture.Remote 'the dry run shows the push URL'
+}
+
+Test-Case 'names the earlier commits that travel with the push' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Add-CoopChanges $project
+  $none = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $none.ExitCode ('dry run exits zero: ' + $none.Text)
+  Assert-Contains $none.Text "No earlier commit of 'work' travels with the push" 'the dry run says that only the snapshot would be pushed'
+
+  Write-Utf8File (Join-Path (Join-Path $project 'src') 'app.txt') "synthetic project source v2`n"
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'synthetic project commit', '--', 'src/app.txt')
+  $earlier = [string](@(Invoke-Git @('-C', $project, 'rev-parse', '--short', 'HEAD'))[0])
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text "Earlier commits of 'work' that travel with the push" 'the dry run announces the earlier commits'
+  Assert-Contains $dry.Text "  $earlier synthetic project commit" 'the dry run names the earlier commit'
+
+  $real = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $real.ExitCode ('snapshot exits zero: ' + $real.Text)
+  Assert-Contains $real.Text "  $earlier synthetic project commit" 'the snapshot names the earlier commit before it pushes'
+  $after = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Contains $after.Text 'No coop changes to snapshot.' 'nothing is left to snapshot'
+}
+
+Test-Case 'a user name and password in the push URL are not printed' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Add-CoopChanges $project
+  $null = Invoke-Git @('-C', $project, 'remote', 'set-url', '--push', 'origin', 'https://synthetic-user:synthetic-secret@example.invalid/owner/records.git')
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'https://example.invalid/owner/records.git' 'the dry run shows the push URL'
+  Assert-NotContains $result.Text 'synthetic-secret' 'the password stays out of the output'
+  Assert-NotContains $result.Text 'synthetic-user' 'the user name stays out of the output'
+  $calls = Get-FakeGhCalls
+  Assert-Contains $calls 'repo view https://example.invalid/owner/records.git ' 'gh is asked about the URL without the credentials'
+  Assert-NotContains $calls 'synthetic' 'the credentials are not handed to gh'
+}
+
+Test-Case 'a user name and password in the upstream of a branch are not printed' {
+  # "git push -u <url>" stores the URL as the upstream remote of the branch.
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'branch.work.remote', 'https://synthetic-user:synthetic-secret@example.invalid/owner/records.git')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("branch 'work' has 'refs/heads/work' on remote 'https://example.invalid/owner/records.git' as its upstream") -Absent @('synthetic-secret', 'synthetic-user')
+}
+
+Test-Case 'a user name and password in ccc.snapshotRemote are not printed' {
+  # A URL where the setting expects the name of a remote.
+  $fixture = New-TestProject
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'ccc.snapshotRemote', 'https://synthetic-user:synthetic-secret@example.invalid/owner/records.git')
+  Add-CoopChanges $fixture.Project
+  Assert-Refusal $fixture @("ccc.snapshotRemote names 'https://example.invalid/owner/records.git', but this project has no remote with that name") -Absent @('synthetic-secret', 'synthetic-user')
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
+}
+
+Test-Case 'a failing commit ends the snapshot before the push' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--allow-empty', '-m', 'earlier local commit')
+  $hook = Join-Path (Join-Path (Join-Path $project '.git') 'hooks') 'pre-commit'
+  Write-Utf8File $hook "#!/bin/sh`necho 'synthetic hook: commit refused' 1>&2`necho '' 1>&2`necho 'synthetic hook: second line' 1>&2`nexit 1`n"
+  if (-not $onWindows) { & chmod +x $hook }
+  Add-CoopChanges $project
+  $remoteBefore = Get-RemoteHead $fixture.Remote
+  $before = Get-Head $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $result.ExitCode ('a failed commit exits with code 1: ' + $result.Text)
+  Assert-Contains $result.Text "synthetic hook: commit refused`n`nsynthetic hook: second line" 'the message of git is shown as it was written, blank line included'
+  Assert-Contains $result.Text 'git commit failed' 'the script says what failed'
+  Assert-Equal $before (Get-Head $project) 'no commit was created'
+  Assert-Equal $remoteBefore (Get-RemoteHead $fixture.Remote) 'nothing was pushed, not even the earlier commit'
+}
+
+Test-Case 'a rejected push ends with a failure and keeps the commit' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  # Another clone pushes to the remote branch first.
+  $other = Join-Path $fixture.Root 'other-clone'
+  $null = Invoke-Git @('clone', '--quiet', '--branch', 'work', $fixture.Remote, $other)
+  $null = Invoke-Git @('-C', $other, 'config', 'user.name', 'CCC Test')
+  $null = Invoke-Git @('-C', $other, 'config', 'user.email', 'ccc-test@example.invalid')
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $other 'coop') 'operator') 'commands.md') "# Operator Commands`n`n- CMD-1 synthetic command`n"
+  $null = Invoke-Git @('-C', $other, 'commit', '--quiet', '--all', '-m', 'operator edit')
+  $null = Invoke-Git @('-C', $other, 'push', '--quiet', 'origin', 'work')
+  $remoteHead = Get-RemoteHead $fixture.Remote
+  Add-CoopChanges $project
+  $before = Get-Head $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $result.ExitCode ('a rejected push exits with code 1: ' + $result.Text)
+  Assert-Contains $result.Text 'git push failed' 'the script says what failed'
+  Assert-Contains $result.Text 'git push origin work' 'the script says how to send the commit later'
+  Assert-Equal $remoteHead (Get-RemoteHead $fixture.Remote) 'the remote branch is as the other clone left it'
+  Assert-True ((Get-Head $project) -ne $before) 'the snapshot commit exists on the local branch'
+}
+
+Test-Case 'refuses a remote that gh reports as public' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", 'If the operator means to publish them, pass -AllowPublic')
+  $calls = Get-FakeGhCalls
+  Assert-Contains $calls 'repo view ' 'gh was asked to view a repository'
+  Assert-Contains $calls $url 'gh was asked about the push URL'
+  Assert-Contains $calls '--json visibility --jq .visibility' 'gh was asked for the visibility only'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") @('-DryRun')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote is as it was'
+}
+
+Test-Case 'a branch without an upstream gets no push command for a public remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository", 'If the operator means to publish them, pass -AllowPublic') -Absent @('git push', '--set-upstream')
+  Assert-Contains (Get-FakeGhCalls) $url 'gh was asked about the push URL'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") @('-DryRun') -Absent @('git push', '--set-upstream')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
+
+  # The same when the branch has its upstream somewhere else.
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $null = Add-OtherRemote $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'config', 'branch.work.remote', 'elsewhere')
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("gh reports $url as a PUBLIC repository") -Absent @('git push', '--set-upstream')
+}
+
+Test-Case 'the upstream refusal says what gh reports about the remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '-b', 'side')
+  Add-CoopChanges $fixture.Project
+  $command = "If the operator wants this branch there, this makes it the upstream, once:`n`n  git push --set-upstream origin side"
+  Assert-Refusal $fixture @("That remote is:`n  $url (visibility could not be determined: gh answered: stand-in gh: cannot tell; the public check was skipped)`n$command")
+  Set-FakeGhAnswer 'PRIVATE'
+  Assert-Refusal $fixture @("That remote is:`n  $url (PRIVATE, reported by gh)`n$command")
+  Set-FakeGhAnswer 'PUBLIC'
+  Assert-Refusal $fixture @("That remote is:`n  $url (PUBLIC, allowed by -AllowPublic)`n$command") @('-AllowPublic')
+  Assert-Equal 'work' (Get-RemoteBranches $fixture.Remote) 'the remote has no new branch'
+}
+
+Test-Case '-AllowPublic lets the snapshot go to a public remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-AllowPublic')
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PUBLIC, allowed by -AllowPublic)" 'the snapshot says that the remote is public'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'a remote that gh reports as private or internal passes' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'INTERNAL'
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text "$url (INTERNAL, reported by gh)" 'the dry run reports the visibility'
+  Set-FakeGhAnswer 'PRIVATE'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PRIVATE, reported by gh)" 'the snapshot reports the visibility'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'asks gh about every push URL of the remote' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  $mirror = 'https://example.invalid/owner/mirror.git'
+  $null = Invoke-Git @('-C', $fixture.Project, 'remote', 'set-url', '--add', '--push', 'origin', $url)
+  $null = Invoke-Git @('-C', $fixture.Project, 'remote', 'set-url', '--add', '--push', 'origin', $mirror)
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PRIVATE'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (PRIVATE, reported by gh)" 'the dry run shows the first push URL'
+  Assert-Contains $result.Text "$mirror (PRIVATE, reported by gh)" 'the dry run shows the second push URL'
+  $calls = Get-FakeGhCalls
+  Assert-Contains $calls $url 'gh was asked about the first push URL'
+  Assert-Contains $calls $mirror 'gh was asked about the second push URL'
+}
+
+Test-Case 'says so and goes on when gh cannot tell the visibility' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "$url (visibility could not be determined: gh answered: stand-in gh: cannot tell; the public check was skipped)" 'the snapshot says that the check was skipped and why'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'says so and goes on when gh fails without a word' {
+  $fixture = New-TestProject
+  $url = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer '' -Silent
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $dry.ExitCode ('dry run exits zero: ' + $dry.Text)
+  Assert-Contains $dry.Text "$url (visibility could not be determined: gh ended with exit code 1 and said nothing; the public check was skipped)" 'the dry run says that gh gave no answer'
+  Assert-Contains (Get-FakeGhCalls) $url 'gh was asked about the push URL'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'gh ended with exit code 1 and said nothing; the public check was skipped' 'the snapshot says that gh gave no answer'
+  Assert-Equal (Get-Head $fixture.Project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
+Test-Case 'says so and goes on when gh answers something unexpected' {
+  $fixture = New-TestProject
+  $null = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'maybe'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'visibility could not be determined: gh answered: maybe; the public check was skipped' 'an unknown answer is not taken for a visibility'
+}
+
+Test-Case 'says so and goes on when gh is not installed' {
+  $fixture = New-TestProject
+  $null = Set-OriginFileUrl $fixture
+  Add-CoopChanges $fixture.Project
+  $pathWithoutGh = Get-PathWithoutGh
+  if (-not $pathWithoutGh) {
+    Write-Host '       not checked here: gh sits in the same folder as git'
+    return
+  }
+  $pathBefore = $env:PATH
+  $env:PATH = $pathWithoutGh
+  try {
+    $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  }
+  finally {
+    $env:PATH = $pathBefore
+  }
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'visibility could not be determined: the gh tool is not installed; the public check was skipped' 'the dry run says that gh is missing'
+  Assert-Equal '' (Get-FakeGhCalls) 'the stand-in gh was out of reach as well'
+}
+
+Test-Case 'does not ask gh about a remote that is a local path' {
+  $fixture = New-TestProject
+  Add-CoopChanges $fixture.Project
+  Set-FakeGhAnswer 'PUBLIC'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project, '-DryRun')
+  Assert-Equal 0 $result.ExitCode ('dry run exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'visibility could not be determined: gh cannot look up this kind of address; the public check was skipped' 'the dry run says that the check was skipped'
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
+}
+
+Test-Case 'does not ask gh when there is nothing to snapshot' {
+  $fixture = New-TestProject
+  $null = Set-OriginFileUrl $fixture
+  Set-FakeGhAnswer 'PUBLIC'
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $fixture.Project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text 'No coop changes to snapshot.' 'the snapshot says there is nothing to do'
+  Assert-Equal '' (Get-FakeGhCalls) 'gh was not asked'
 }
 
 Complete-Tests

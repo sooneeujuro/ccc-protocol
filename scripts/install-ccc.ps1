@@ -10,7 +10,8 @@ or deleted. When coop already exists the script changes nothing unless -Force
 is given, and -Force only adds what is missing.
 
 .PARAMETER ProjectRoot
-The project folder that receives the coop folder.
+The project folder that receives the coop folder. The name is taken as it is
+written: wildcard characters are not expanded.
 
 .PARAMETER ProtocolRoot
 The ccc-protocol checkout to copy the template from. Defaults to the checkout
@@ -32,16 +33,18 @@ param(
   [Parameter(Mandatory=$true)]
   [string]$ProjectRoot,
 
-  [string]$ProtocolRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
+  [string]$ProtocolRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path,
   [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
 
-$project = Resolve-Path $ProjectRoot
+# Paths are taken literally throughout: as wildcard patterns, names with
+# square brackets match nothing.
+$project = Resolve-Path -LiteralPath $ProjectRoot
 $template = Join-Path $ProtocolRoot "templates\coop"
 $target = Join-Path $project "coop"
-$existed = Test-Path $target
+$existed = Test-Path -LiteralPath $target
 
 if ($existed -and -not $Force) {
   Write-Host "coop already exists: $target"
@@ -51,7 +54,7 @@ if ($existed -and -not $Force) {
 
 # Copy file by file and only where the project has nothing at that path, so
 # records that already live in coop survive a repeated install.
-$templateRoot = (Resolve-Path $template).ProviderPath
+$templateRoot = (Resolve-Path -LiteralPath $template).ProviderPath
 $added = @()
 $kept = @()
 foreach ($source in (Get-ChildItem -LiteralPath $templateRoot -Recurse -File -Force)) {

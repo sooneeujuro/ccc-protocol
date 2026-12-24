@@ -1,14 +1,184 @@
+<#
+.SYNOPSIS
+Commits a project's coop folder and pushes the current branch to the remote
+that the project has named for its snapshots.
+
+.DESCRIPTION
+Stages the coop folder only, commits the coop paths only, and pushes the
+current branch. Before it stages anything the script works out where the push
+would go, and it pushes nowhere else:
+
+  1. The project names the remote that may receive snapshots, once, in its
+     own git configuration (a global value does not count):
+
+       git config ccc.snapshotRemote <remote-name>
+
+  2. The current branch must have an upstream branch of the same name on that
+     remote. The push names both sides and sends the branch alone,
+     "git push --no-follow-tags --recurse-submodules=no <remote>
+     refs/heads/<branch>:refs/heads/<branch>", so push settings configured
+     elsewhere cannot send it to another place, and no tag and no submodule
+     is pushed along. A project that has git check its submodules before a
+     push (push.recurseSubmodules set to "check") keeps that check.
+
+  3. When there is something to snapshot, and before the script tells how to
+     give a branch its upstream on that remote, each push URL of the remote
+     that names a host (https://..., ssh://... or user@host:...) is looked up
+     with the GitHub CLI ("gh repo view <url> --json visibility"). A
+     repository that gh reports as PUBLIC is refused unless -AllowPublic is
+     given. When gh is not installed or cannot tell, the script says so and
+     goes on: then only the first two checks stand between the records and
+     the wrong place.
+
+When one of these does not hold, the script prints what to do and ends with
+exit code 1, and nothing is staged, committed or pushed. The same goes for a
+project whose ignore rules cover the coop folder, because git would leave new
+coop records out of every snapshot. A failing git commit or git push ends
+with exit code 1 as well.
+
+A push sends a branch, not a folder. The remote receives the snapshot commit
+and every earlier commit of the branch that it does not have yet, with all the
+files in them, so name a remote that may hold the whole project. The script
+lists those earlier commits before it pushes, as far as the last fetch or push
+tells.
+
+Naming the remote, giving a branch its upstream and allowing a public
+repository are left to the operator: the script changes none of them, and an
+agent that is refused has something to report, not something to configure.
+
+.PARAMETER ProjectRoot
+The project folder that holds the coop folder. Defaults to the current folder.
+The name is taken as it is written: wildcard characters are not expanded.
+
+.PARAMETER Message
+The commit message. Defaults to "ccc: heartbeat snapshot <date and time>".
+
+.PARAMETER DryRun
+Shows which coop paths the snapshot would commit, where it would push them and
+which earlier commits of the branch would travel along, and changes nothing:
+the index, the branch and the remote stay as they are.
+
+.PARAMETER AllowPublic
+Lets the snapshot go to a repository that gh reports as PUBLIC. For a project
+whose operator means to publish its coop records and its branch.
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project -DryRun
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project
+#>
 param(
   [string]$ProjectRoot = ".",
   [string]$Message = "",
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$AllowPublic
 )
 
 $ErrorActionPreference = "Stop"
-$root = Resolve-Path $ProjectRoot
-Push-Location $root
+
+# Runs a native program. Returns its exit code, its stdout lines (Output) and
+# stdout plus stderr (Lines). Only the exit code tells success from failure:
+# Windows PowerShell turns the stderr lines of a native program into error
+# records, and "Stop" would end the script on the first one although git
+# reports ordinary progress there.
+function Invoke-Native {
+  param([string]$Program, [string[]]$Arguments)
+  $ErrorActionPreference = "Continue"
+  $all = @(& $Program @Arguments 2>&1)
+  $code = $LASTEXITCODE
+  $output = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+  $lines = @($all | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ } })
+  return New-Object PSObject -Property @{ ExitCode = $code; Output = $output; Lines = $lines }
+}
+
+# Says why the snapshot stops and ends the script with exit code 1.
+function Stop-Snapshot {
+  param([string[]]$Lines)
+  foreach ($line in $Lines) {
+    Write-Host $line
+  }
+  exit 1
+}
+
+# A URL as it may be printed: without the user name and password that
+# "scheme://user:password@host/path" can carry. Git configuration can hold
+# such a URL where a remote name is expected ("git push -u <url>" stores one
+# as the upstream of a branch), so those values pass through here as well.
+function Hide-UrlCredential {
+  param([string]$Url)
+  return ($Url -replace '^([A-Za-z][A-Za-z0-9+.-]*://)[^/]*@', '$1')
+}
+
+# Asks the GitHub CLI for the visibility of the repository behind a push URL.
+# Value is PUBLIC, PRIVATE or INTERNAL, or empty with the reason in Detail
+# when that cannot be determined. Only addresses that name a host are looked
+# up: gh would read a local path such as ../records as HOST/OWNER/REPO.
+function Get-RepositoryVisibility {
+  param([string]$Url)
+  $value = ""
+  $detail = ""
+  if ($Url -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://' -and $Url -notmatch '^[^/\\:@]+@[^/\\:]+:') {
+    $detail = "gh cannot look up this kind of address"
+  }
+  elseif (-not (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
+    $detail = "the gh tool is not installed"
+  }
+  else {
+    $view = Invoke-Native gh @("repo", "view", $Url, "--json", "visibility", "--jq", ".visibility")
+    if ($view.ExitCode -eq 0 -and $view.Output.Count -gt 0) {
+      $value = $view.Output[0].Trim().ToUpperInvariant()
+    }
+    if (@("PUBLIC", "PRIVATE", "INTERNAL") -notcontains $value) {
+      $value = ""
+      $said = @($view.Lines | Where-Object { $_.Trim() })
+      if ($said.Count -gt 0) {
+        $detail = "gh answered: $($said[0].Trim())"
+      }
+      else {
+        $detail = "gh ended with exit code $($view.ExitCode) and said nothing"
+      }
+    }
+  }
+  return New-Object PSObject -Property @{ Value = $value; Detail = $detail }
+}
+
+# One line per push URL of the snapshot remote, with what gh says about the
+# repository behind it. Ends the script when gh reports one of them as PUBLIC
+# and -AllowPublic was not given.
+function Get-DestinationLines {
+  param([string[]]$Urls, [string]$Branch, [bool]$AllowPublic)
+  $lines = @()
+  foreach ($url in $Urls) {
+    $shown = Hide-UrlCredential $url
+    $visibility = Get-RepositoryVisibility $shown
+    if ($visibility.Value -ceq "PUBLIC" -and -not $AllowPublic) {
+      Stop-Snapshot @(
+        "Refusing to snapshot: gh reports $shown as a PUBLIC repository.",
+        "The coop records, and every commit of branch '$Branch' that is not there yet, would become public.",
+        "Point ccc.snapshotRemote at the remote of a private repository. If the operator means to publish them, pass -AllowPublic."
+      )
+    }
+    if ($visibility.Value -ceq "PUBLIC") {
+      $lines += "  $shown (PUBLIC, allowed by -AllowPublic)"
+    }
+    elseif ($visibility.Value) {
+      $lines += "  $shown ($($visibility.Value), reported by gh)"
+    }
+    else {
+      $lines += "  $shown (visibility could not be determined: $($visibility.Detail); the public check was skipped)"
+    }
+  }
+  return $lines
+}
+
+# -ProjectRoot names one folder and is not a wildcard pattern. As a pattern,
+# a name with square brackets matched nothing, and the script went on in the
+# folder it was started from: it snapshotted another project.
+$root = Resolve-Path -LiteralPath $ProjectRoot
+Push-Location -LiteralPath $root
 try {
-  if (-not (Test-Path "coop")) {
+  if (-not (Test-Path -LiteralPath "coop")) {
     Write-Error "No coop folder found."
   }
 
@@ -17,25 +187,170 @@ try {
     $Message = "ccc: heartbeat snapshot $stamp"
   }
 
-  git status --short
-  git add coop
+  # Where the snapshot may go. All of this is settled before anything is
+  # staged, so a refused snapshot leaves the project as it was.
+  $head = Invoke-Native git @("symbolic-ref", "--quiet", "--short", "HEAD")
+  if ($head.ExitCode -ne 0 -or $head.Output.Count -eq 0) {
+    Stop-Snapshot (@("Refusing to snapshot: $root is not on a branch of a git repository, so there is no branch to push.") + $head.Lines)
+  }
+  $branch = $head.Output[0]
 
-  $pending = git diff --cached --name-only -- coop
-  if (-not $pending) {
+  $remoteNames = (Invoke-Native git @("remote")).Output -join ", "
+  if (-not $remoteNames) {
+    $remoteNames = "(none)"
+  }
+
+  $setting = Invoke-Native git @("config", "--local", "--get", "ccc.snapshotRemote")
+  $allowed = ""
+  if ($setting.ExitCode -eq 0 -and $setting.Output.Count -gt 0) {
+    $allowed = $setting.Output[0].Trim()
+  }
+  if (-not $allowed) {
+    Stop-Snapshot @(
+      "Refusing to snapshot: this project has not named the remote that may receive its snapshots.",
+      "A snapshot pushes the current branch, so that remote receives every file committed on the branch, not only coop.",
+      "The operator names the remote of a private repository that may hold all of it, once:",
+      "",
+      "  git config ccc.snapshotRemote <remote-name>",
+      "",
+      "Remotes of this project: $remoteNames"
+    )
+  }
+
+  $urls = Invoke-Native git @("remote", "get-url", "--push", "--all", $allowed)
+  if ($urls.ExitCode -ne 0 -or $urls.Output.Count -eq 0) {
+    Stop-Snapshot @(
+      "Refusing to snapshot: ccc.snapshotRemote names '$(Hide-UrlCredential $allowed)', but this project has no remote with that name.",
+      "Remotes of this project: $remoteNames"
+    )
+  }
+
+  $upstreamRemote = [string]((Invoke-Native git @("config", "--get", "branch.$branch.remote")).Output | Select-Object -First 1)
+  $upstreamRef = [string]((Invoke-Native git @("config", "--get", "branch.$branch.merge")).Output | Select-Object -First 1)
+  if ($upstreamRemote -cne $allowed -or $upstreamRef -cne "refs/heads/$branch") {
+    if ($upstreamRemote -and $upstreamRef) {
+      $found = "has '$upstreamRef' on remote '$(Hide-UrlCredential $upstreamRemote)' as its upstream"
+    }
+    else {
+      $found = "has no upstream branch"
+    }
+    # The command below publishes the whole branch, so the remote is looked
+    # up before the command is shown: a PUBLIC one is refused here, not after
+    # the operator has pushed to it.
+    $destination = @(Get-DestinationLines $urls.Output $branch $AllowPublic)
+    Stop-Snapshot (@(
+      "Refusing to snapshot: branch '$branch' $found.",
+      "A snapshot is pushed to branch '$branch' on remote '$allowed' (ccc.snapshotRemote) and nowhere else.",
+      "That remote is:"
+    ) + $destination + @(
+      "If the operator wants this branch there, this makes it the upstream, once:",
+      "",
+      "  git push --set-upstream $allowed $branch",
+      "",
+      "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
+    ))
+  }
+
+  # An ignore rule that covers the coop folder makes git leave new coop files
+  # out without a word, and the script would report that there is nothing to
+  # snapshot, run after run. "--no-index" asks about the rules alone, whether
+  # or not files under coop are tracked already. The quiet call decides:
+  # with "--verbose" a rule that re-includes coop counts as a match as well.
+  $ignored = Invoke-Native git @("check-ignore", "--quiet", "--no-index", "--", "coop")
+  if ($ignored.ExitCode -eq 0) {
+    $rules = @((Invoke-Native git @("check-ignore", "--verbose", "--no-index", "--", "coop")).Output | ForEach-Object { "  " + ($_ -split "`t")[0] })
+    Stop-Snapshot (@(
+      "Refusing to snapshot: an ignore rule of this project covers the coop folder, so git would leave new coop records out of every snapshot.",
+      "The rule (file:line:pattern):"
+    ) + $rules + @(
+      "A snapshot of coop needs that rule gone. Whether to change the project's ignore rules is for the operator to decide."
+    ))
+  }
+
+  # The coop paths a snapshot takes, found without staging anything.
+  # "--no-optional-locks" keeps git from rewriting the index file with
+  # refreshed timestamps while it looks.
+  $status = Invoke-Native git @("--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", "coop")
+  if ($status.ExitCode -ne 0) {
+    Stop-Snapshot (@("git status failed (exit code $($status.ExitCode)).") + $status.Lines)
+  }
+  $pending = $status.Output
+  if ($pending.Count -eq 0) {
     Write-Host "No coop changes to snapshot."
     exit 0
   }
 
+  $target = @("remote '$allowed', branch '$branch'") + @(Get-DestinationLines $urls.Output $branch $AllowPublic)
+
+  # The earlier commits of the branch that the push carries as well, as far
+  # as this clone knows without asking the remote.
+  $unpushed = Invoke-Native git @("log", "--oneline", "--no-decorate", "$branch@{upstream}..HEAD")
+  if ($unpushed.ExitCode -ne 0) {
+    $target += "Earlier commits of '$branch' that '$allowed' does not have yet travel with the push; they could not be listed."
+  }
+  elseif ($unpushed.Output.Count -eq 0) {
+    $target += "No earlier commit of '$branch' travels with the push (as of the last fetch or push)."
+  }
+  else {
+    $target += "Earlier commits of '$branch' that travel with the push ('$allowed' did not have them at the last fetch or push):"
+    foreach ($line in $unpushed.Output) { $target += "  $line" }
+  }
+
   if ($DryRun) {
     Write-Host "Dry run. Would commit:"
-    $pending
+    foreach ($line in $pending) { Write-Host $line }
+    Write-Host ("Would push to: " + $target[0])
+    foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
+    Write-Host "Nothing was staged, committed or pushed."
+    exit 0
+  }
+
+  Write-Host "Committing coop changes:"
+  foreach ($line in $pending) { Write-Host $line }
+  Write-Host ("Pushing to: " + $target[0])
+  foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
+
+  $add = Invoke-Native git @("add", "--", "coop")
+  if ($add.ExitCode -ne 0) {
+    Stop-Snapshot (@("git add failed (exit code $($add.ExitCode)). Nothing was committed or pushed.") + $add.Lines)
+  }
+
+  $staged = Invoke-Native git @("diff", "--cached", "--name-only", "--", "coop")
+  if ($staged.ExitCode -ne 0) {
+    Stop-Snapshot (@("git diff failed (exit code $($staged.ExitCode)). Nothing was committed or pushed.") + $staged.Lines)
+  }
+  if ($staged.Output.Count -eq 0) {
+    Write-Host "No coop changes to snapshot."
     exit 0
   }
 
   # Commit the coop paths only. Whatever else is staged stays staged and is
   # not part of the snapshot.
-  git commit -m $Message -- coop
-  git push
+  $commit = Invoke-Native git @("commit", "-m", $Message, "--", "coop")
+  foreach ($line in $commit.Lines) { Write-Host $line }
+  if ($commit.ExitCode -ne 0) {
+    Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
+  }
+
+  # The branch alone: push settings can add annotated tags (push.followTags)
+  # and push submodules to remotes of their own (push.recurseSubmodules,
+  # submodule.recurse), which nobody named or checked. Only "check", which
+  # pushes nothing and can stop a push, is kept when the project asked for it.
+  $submodules = "no"
+  $configured = (Invoke-Native git @("config", "--get", "push.recurseSubmodules")).Output
+  if ($configured.Count -gt 0 -and $configured[0] -ceq "check") {
+    $submodules = "check"
+  }
+  $push = Invoke-Native git @("push", "--no-follow-tags", "--recurse-submodules=$submodules", $allowed, "refs/heads/${branch}:refs/heads/${branch}")
+  foreach ($line in $push.Lines) { Write-Host $line }
+  if ($push.ExitCode -ne 0) {
+    Stop-Snapshot @(
+      "git push failed (exit code $($push.ExitCode)). The snapshot commit is on the local branch '$branch' but not on '$allowed'.",
+      "After dealing with the cause shown above, send it with:",
+      "",
+      "  git push $allowed $branch"
+    )
+  }
 }
 finally {
   Pop-Location

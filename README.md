@@ -15,10 +15,10 @@ The goal is simple:
 
 ## Quick Start
 
-From a target project repo:
+From a clone of this repo, with the target project's folder as `-ProjectRoot`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\Users\USER\Documents\ccc-protocol\scripts\install-ccc.ps1 -ProjectRoot .
+powershell -ExecutionPolicy Bypass -File .\scripts\install-ccc.ps1 -ProjectRoot ..\my-project
 ```
 
 Then tell each agent to read:
@@ -30,6 +30,22 @@ coop/inbox_<agent>/
 ```
 
 Use a heartbeat interval such as 5, 10, or 15 minutes. Short intervals are good for hot operations; longer intervals are better for quiet monitoring. For unattended watch mode, use adaptive quiet backoff: 10 minutes, then 30 minutes, then 90 minutes after 3 consecutive no-op checks at each level.
+
+Check on a run, and push a snapshot of the project's `coop/` folder, from the same clone:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\ccc_status.ps1 -ProjectRoot ..\my-project
+powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project -DryRun
+powershell -ExecutionPolicy Bypass -File .\scripts\ccc_push_snapshot.ps1 -ProjectRoot ..\my-project
+```
+
+A snapshot commits `coop/` only and pushes the current branch only to the remote that the project has named for its snapshots; `-DryRun` shows both and changes nothing. Name that remote once, inside the project:
+
+```powershell
+git config ccc.snapshotRemote <remote-name>
+```
+
+The current branch needs an upstream branch of the same name on that remote. The push carries the branch, so commits already made on it travel with the snapshot, with every file in them. A remote that `gh` reports as public is refused unless `-AllowPublic` is given.
 
 ## Repo Layout
 
