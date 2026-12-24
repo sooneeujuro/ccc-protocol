@@ -20,7 +20,7 @@ try {
   git status --short
   git add coop
 
-  $pending = git diff --cached --name-only
+  $pending = git diff --cached --name-only -- coop
   if (-not $pending) {
     Write-Host "No coop changes to snapshot."
     exit 0
@@ -32,7 +32,9 @@ try {
     exit 0
   }
 
-  git commit -m $Message
+  # Commit the coop paths only. Whatever else is staged stays staged and is
+  # not part of the snapshot.
+  git commit -m $Message -- coop
   git push
 }
 finally {

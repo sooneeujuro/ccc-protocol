@@ -16,6 +16,7 @@ $script:assertCount = 0
 $script:caseCount = 0
 $script:failedCases = @()
 $script:tempRoots = @()
+$script:savedEnvironment = @{}
 
 function Assert-True {
   param([bool]$Condition, [string]$Message)
@@ -58,6 +59,9 @@ function Test-Case {
 
 # Removes the temporary folders and ends the test file with its exit code.
 function Complete-Tests {
+  foreach ($name in $script:savedEnvironment.Keys) {
+    [Environment]::SetEnvironmentVariable($name, $script:savedEnvironment[$name])
+  }
   foreach ($path in $script:tempRoots) {
     if (Test-Path -LiteralPath $path) {
       Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
@@ -117,4 +121,39 @@ function Invoke-Script {
   $code = $LASTEXITCODE
   $text = (@($output | ForEach-Object { [string]$_ }) -join "`n")
   return New-Object PSObject -Property @{ ExitCode = $code; Text = $text }
+}
+
+# Sets an environment variable for this process and its children. The old
+# value comes back in Complete-Tests.
+function Set-TestEnvironment {
+  param([string]$Name, [string]$Value)
+  if (-not $script:savedEnvironment.ContainsKey($Name)) {
+    $script:savedEnvironment[$Name] = [Environment]::GetEnvironmentVariable($Name)
+  }
+  [Environment]::SetEnvironmentVariable($Name, $Value)
+}
+
+# Points git at an empty configuration and allows local transports only, so
+# the throwaway repositories ignore the developer's settings (signing, hooks,
+# URL rewrites) and can never reach the network.
+function Use-IsolatedGit {
+  $configFile = Join-Path (New-TempRoot) 'gitconfig'
+  [System.IO.File]::WriteAllText($configFile, '')
+  Set-TestEnvironment 'GIT_CONFIG_GLOBAL' $configFile
+  Set-TestEnvironment 'GIT_CONFIG_NOSYSTEM' '1'
+  Set-TestEnvironment 'GIT_CONFIG_COUNT' '0'
+  Set-TestEnvironment 'GIT_ALLOW_PROTOCOL' 'file'
+  Set-TestEnvironment 'GIT_TERMINAL_PROMPT' '0'
+}
+
+# Runs git for test setup and inspection. Throws when git fails and returns
+# the stdout lines.
+function Invoke-Git {
+  param([string[]]$Arguments)
+  $ErrorActionPreference = 'Continue'
+  $output = @(& git @Arguments 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    throw ('TEST_GIT_FAILED: git ' + ($Arguments -join ' ') + "`n" + (@($output | ForEach-Object { [string]$_ }) -join "`n"))
+  }
+  return @($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
 }
