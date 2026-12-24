@@ -39,7 +39,7 @@ Test-Case 'status shows UTF-8 text of the coop files as it was written' {
   Assert-Equal 0 $install.ExitCode ('fixture install exits zero: ' + $install.Text)
   $coop = Join-Path $project 'coop'
   Write-Utf8File (Join-Path $coop 'RUN_STATE.md') "# RUN_STATE`n`nProject: $wordOne synthetic`n"
-  Write-Utf8File (Join-Path $coop 'STATUS_codex.md') "# STATUS codex`n`nNow: $wordTwo synthetic`n"
+  Write-Utf8File (Join-Path $coop 'STATUS_codex.md') "# Status`n`nNow: $wordTwo synthetic`n"
   Write-Utf8File (Join-Path $coop 'chat.md') "# CCC Chat`n`n2026-12-24 09:00 agent-a: $wordThree synthetic`n"
 
   $text = (Get-StatusLines $project) -join "`n"
