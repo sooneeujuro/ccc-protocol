@@ -52,6 +52,12 @@ files in them, so name a remote that may hold the whole project. The script
 lists those earlier commits before it pushes, as far as the last fetch or push
 tells.
 
+The coop paths of a snapshot are listed as git names them. git writes a path
+with characters outside ASCII, a Korean file name for one, as octal escapes;
+under such a line the script repeats the path in plain text, after "=". That
+second line is left out when the output encoding of the console cannot show
+the name, and when the name holds control or formatting characters.
+
 Naming the remote, giving a branch its upstream and allowing a public
 repository are left to the operator: the script changes none of them, and an
 agent that is refused has something to report, not something to configure.
@@ -180,6 +186,53 @@ function Get-DestinationLines {
     }
   }
   return $lines
+}
+
+# Prints the pending coop paths as git lists them. git puts a path with
+# characters outside ASCII in quotes and writes each byte of its UTF-8 form
+# as a backslash and three octal digits, which nobody reads at a glance, so
+# under such a line goes the same path in plain text.
+#
+# The line of git stays, and the bytes are decoded here, on purpose. The
+# escaped form is plain ASCII and reaches this script unharmed under every
+# console code page; the raw bytes that git writes with core.quotePath=false
+# would be decoded through that code page and can come out as another name.
+# The plain line is left out when the bytes are not UTF-8, when the output
+# encoding of the console cannot carry the text, or when anything else goes
+# wrong: the list then looks as it did before. It is also left out when the
+# name holds a character that is not meant to be seen: a control character
+# of the upper range, which some terminals obey, a line separator, a change
+# of writing direction and the like. Whoever writes into coop picks the file
+# names, and such a name could redraw or reorder the list in front of the
+# operator. Characters beyond the basic plane go the same way.
+function Write-PendingPaths {
+  param([string[]]$Lines)
+  foreach ($line in $Lines) {
+    Write-Host $line
+    $plain = ""
+    try {
+      # A run of escaped bytes from 0x80 up, or any other escape, which is
+      # passed over so that an escaped backslash does not start a run. The
+      # decoder throws on bytes that are not UTF-8.
+      $text = [regex]::Replace($line, '((?:\\[23][0-7]{2})+)|\\.', [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        if (-not $match.Groups[1].Success) { return $match.Value }
+        $bytes = [byte[]]@($match.Value.Substring(1) -split '\\' | ForEach-Object { [Convert]::ToByte($_, 8) })
+        return (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes)
+      })
+      $console = [Console]::OutputEncoding
+      if ($text -cne $line -and $text -notmatch '[\p{C}\p{Zl}\p{Zp}]' -and $console.GetString($console.GetBytes($text)) -ceq $text) {
+        # Without the two status letters and the blank that start the line.
+        $plain = $text.Substring(3)
+      }
+    }
+    catch {
+      $plain = ""
+    }
+    if ($plain) {
+      Write-Host "     = $plain"
+    }
+  }
 }
 
 # -ProjectRoot names one folder and is not a wildcard pattern. As a pattern,
@@ -326,7 +379,7 @@ try {
     }
     else {
       Write-Host "Dry run. Would commit:"
-      foreach ($line in $pending) { Write-Host $line }
+      Write-PendingPaths $pending
     }
     Write-Host ("Would push to: " + $target[0])
     foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
@@ -339,7 +392,7 @@ try {
   }
   else {
     Write-Host "Committing coop changes:"
-    foreach ($line in $pending) { Write-Host $line }
+    Write-PendingPaths $pending
   }
   Write-Host ("Pushing to: " + $target[0])
   foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }

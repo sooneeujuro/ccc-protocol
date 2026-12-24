@@ -152,6 +152,37 @@ function Push-EditFromOtherClone {
   $null = Invoke-Git @('-C', $other, 'push', '--quiet', 'origin', 'work')
 }
 
+# Whether this host lets a script make $Encoding the output encoding of the
+# console. Windows refuses without a console, or when it lacks the code page.
+function Test-ConsoleEncoding {
+  param([System.Text.Encoding]$Encoding)
+  $saved = [Console]::OutputEncoding
+  try {
+    [Console]::OutputEncoding = $Encoding
+    [Console]::OutputEncoding = $saved
+    return $true
+  }
+  catch {
+    return $false
+  }
+}
+
+# Runs a dry run of the snapshot script inside this process while $Encoding
+# is the output encoding of the console, and returns what the script writes
+# to the host as one text. Unlike in Invoke-Script, no console code page sits
+# between the script and that text.
+function Get-DryRunText {
+  param([string]$Project, [System.Text.Encoding]$Encoding)
+  $saved = [Console]::OutputEncoding
+  [Console]::OutputEncoding = $Encoding
+  try {
+    return (@(& $snapshotScript -ProjectRoot $Project -DryRun 6>&1 | ForEach-Object { [string]$_ }) -join "`n")
+  }
+  finally {
+    [Console]::OutputEncoding = $saved
+  }
+}
+
 # Runs the snapshot script and checks that it refused: exit code 1, the
 # explanation, none of the texts in $Absent, and not one changed file in the
 # project, its .git folder or the remotes.
@@ -302,6 +333,103 @@ Test-Case '-DryRun lists exactly the coop paths the snapshot then commits' {
   $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD'))
   [Array]::Sort($committed, [System.StringComparer]::Ordinal)
   Assert-Equal $listed ($committed -join ',') 'the snapshot commits exactly what the dry run listed'
+}
+
+Test-Case 'a file name outside ASCII is listed as git writes it, with the plain text below' {
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  if (-not (Test-ConsoleEncoding $utf8)) {
+    Write-Host '       not checked here: this host does not let the output encoding of the console be set'
+    return
+  }
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $reports = Join-Path (Join-Path $project 'coop') 'reports'
+  # A Korean word, built from code points so that this file stays ASCII.
+  $word = -join [char[]](0xBCF4, 0xACE0, 0xC11C)
+  Write-Utf8File (Join-Path $reports "$word 1.md") "synthetic report`n"
+  Write-Utf8File (Join-Path $reports 'plain name.md') "synthetic report`n"
+  $escaped = '"coop/reports/\353\263\264\352\263\240\354\204\234 1.md"'
+  $plain = '     = "coop/reports/' + $word + ' 1.md"'
+
+  $text = Get-DryRunText $project $utf8
+  Assert-Contains $text "?? $escaped`n$plain`n" 'under the line of git the same path follows in plain text'
+  Assert-Contains $text "?? `"coop/reports/plain name.md`"`n" 'a path within ASCII is listed as before'
+  $second = @($text -split "`n" | Where-Object { $_.StartsWith('     = ') })
+  Assert-Equal 1 $second.Count 'only the path outside ASCII gets a second line'
+
+  # Code page 949, the console of a Korean Windows system, can show the word.
+  $korean = [System.Text.Encoding]::GetEncoding(949)
+  if (Test-ConsoleEncoding $korean) {
+    Assert-Contains (Get-DryRunText $project $korean) "?? $escaped`n$plain`n" 'the plain text is shown under code page 949'
+  }
+  else {
+    Write-Host '       not checked here: code page 949 cannot be set on this console'
+  }
+
+  # Code page 437 cannot, so there the list stays as git wrote it.
+  $western = [System.Text.Encoding]::GetEncoding(437)
+  if (Test-ConsoleEncoding $western) {
+    $text = Get-DryRunText $project $western
+    Assert-Contains $text "?? $escaped`n" 'the line of git is there under code page 437'
+    Assert-NotContains $text '     = ' 'no second line when the console cannot show the name'
+  }
+  else {
+    Write-Host '       not checked here: code page 437 cannot be set on this console'
+  }
+
+  # The snapshot itself, run the way an operator runs it.
+  $before = Get-Head $project
+  $real = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $real.ExitCode ('snapshot exits zero: ' + $real.Text)
+  Assert-Contains $real.Text "?? $escaped" 'the snapshot lists the path as git writes it'
+  $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD')) -join ','
+  Assert-Equal "coop/reports/plain name.md,$escaped" $committed 'the snapshot commit holds both files'
+
+  # A renamed file: both names of the line are shown.
+  $null = Invoke-Git @('-C', $project, 'mv', "coop/reports/$word 1.md", "coop/reports/$word 2.md")
+  $renamed = $escaped.Replace(' 1.md', ' 2.md')
+  $text = Get-DryRunText $project $utf8
+  Assert-Contains $text "R  $escaped -> $renamed`n$plain -> `"coop/reports/$word 2.md`"`n" 'both names of a renamed file follow in plain text'
+}
+
+Test-Case 'a name that could mislead in plain text gets no second line' {
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  if (-not (Test-ConsoleEncoding $utf8)) {
+    Write-Host '       not checked here: this host does not let the output encoding of the console be set'
+    return
+  }
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $reports = Join-Path (Join-Path $project 'coop') 'reports'
+  # A control character of the upper range, which some terminals take as the
+  # start of a command; a line separator; a character that turns the writing
+  # direction of what follows it.
+  Write-Utf8File (Join-Path $reports ('ctl' + [char]0x9B + '2Kname.md')) "synthetic report`n"
+  Write-Utf8File (Join-Path $reports ('sep' + [char]0x2028 + 'name.md')) "synthetic report`n"
+  Write-Utf8File (Join-Path $reports ('dir' + [char]0x202E + 'dm.txt')) "synthetic report`n"
+
+  $text = Get-DryRunText $project $utf8
+  Assert-Contains $text "?? `"coop/reports/ctl\302\2332Kname.md`"`n" 'the name with a control character is listed as git writes it'
+  Assert-Contains $text "?? `"coop/reports/sep\342\200\250name.md`"`n" 'the name with a line separator is listed as git writes it'
+  Assert-Contains $text "?? `"coop/reports/dir\342\200\256dm.txt`"`n" 'the name with a direction mark is listed as git writes it'
+  Assert-NotContains $text '     = ' 'none of the three lines is followed by a second one'
+
+  if ($onWindows) {
+    Write-Host '       not checked here: Windows has no file names that are not Unicode'
+    return
+  }
+  # One name with a byte that is no UTF-8. One with a backslash and three
+  # digits in front of such a byte: read as two escaped bytes, they would be
+  # the UTF-8 form of a letter that is not in the name.
+  $maker = Join-Path $fixture.Root 'make-names.sh'
+  Write-Utf8File $maker ('cd "$1" || exit 1' + "`n" + 'printf "synthetic\n" > "$(printf "bad\377name.md")"' + "`n" + 'printf "synthetic\n" > "$(printf "odd\\\\303\251.md")"' + "`n")
+  & sh $maker $reports
+  Assert-Equal 0 $LASTEXITCODE 'the fixture files were written'
+
+  $text = Get-DryRunText $project $utf8
+  Assert-Contains $text "?? `"coop/reports/bad\377name.md`"`n" 'the name that is not UTF-8 is listed as git writes it'
+  Assert-Contains $text "?? `"coop/reports/odd\\303\251.md`"`n" 'the name with a backslash is listed as git writes it'
+  Assert-NotContains $text '     = ' 'still no line is followed by a second one'
 }
 
 Test-Case 'refuses until the project names a remote for its coop records' {
