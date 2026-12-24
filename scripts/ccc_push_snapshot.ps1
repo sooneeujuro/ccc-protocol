@@ -17,18 +17,29 @@ try {
     $Message = "ccc: heartbeat snapshot $stamp"
   }
 
-  git status --short
-  git add coop
-
-  $pending = git diff --cached --name-only -- coop
-  if (-not $pending) {
+  # The coop paths a snapshot takes, found without staging anything.
+  # "--no-optional-locks" keeps git from rewriting the index file with
+  # refreshed timestamps while it looks.
+  $pending = @(git --no-optional-locks status --porcelain --untracked-files=all -- coop)
+  if ($pending.Count -eq 0) {
     Write-Host "No coop changes to snapshot."
     exit 0
   }
 
   if ($DryRun) {
     Write-Host "Dry run. Would commit:"
-    $pending
+    foreach ($line in $pending) { Write-Host $line }
+    Write-Host "Nothing was staged, committed or pushed."
+    exit 0
+  }
+
+  Write-Host "Committing coop changes:"
+  foreach ($line in $pending) { Write-Host $line }
+  git add -- coop
+
+  $staged = git diff --cached --name-only -- coop
+  if (-not $staged) {
+    Write-Host "No coop changes to snapshot."
     exit 0
   }
 

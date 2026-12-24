@@ -110,6 +110,17 @@ function Get-TreeManifest {
   return (@($rows | Sort-Object) -join "`n")
 }
 
+# The rows that two tree manifests do not share, as a single string. Empty
+# when the trees are identical.
+function Get-ManifestDifference {
+  param([string]$Before, [string]$After)
+  $old = @($Before -split "`n")
+  $new = @($After -split "`n")
+  $rows = @($old | Where-Object { $new -notcontains $_ } | ForEach-Object { 'before: ' + $_ })
+  $rows += @($new | Where-Object { $old -notcontains $_ } | ForEach-Object { 'after: ' + $_ })
+  return ($rows -join "`n")
+}
+
 # Runs a script the way an operator does: in a new PowerShell process with
 # -File. Returns the exit code and stdout plus stderr as one text.
 function Invoke-Script {
