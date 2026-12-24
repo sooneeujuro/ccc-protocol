@@ -31,8 +31,10 @@ would go, and it pushes nowhere else:
      the wrong place.
 
 When one of these does not hold, the script prints what to do and ends with
-exit code 1, and nothing is staged, committed or pushed. A failing git commit
-or git push ends with exit code 1 as well.
+exit code 1, and nothing is staged, committed or pushed. The same goes for a
+project whose ignore rules cover the coop folder, because git would leave new
+coop records out of every snapshot. A failing git commit or git push ends
+with exit code 1 as well.
 
 A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
@@ -242,6 +244,22 @@ try {
       "  git push --set-upstream $allowed $branch",
       "",
       "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
+    ))
+  }
+
+  # An ignore rule that covers the coop folder makes git leave new coop files
+  # out without a word, and the script would report that there is nothing to
+  # snapshot, run after run. "--no-index" asks about the rules alone, whether
+  # or not files under coop are tracked already. The quiet call decides:
+  # with "--verbose" a rule that re-includes coop counts as a match as well.
+  $ignored = Invoke-Native git @("check-ignore", "--quiet", "--no-index", "--", "coop")
+  if ($ignored.ExitCode -eq 0) {
+    $rules = @((Invoke-Native git @("check-ignore", "--verbose", "--no-index", "--", "coop")).Output | ForEach-Object { "  " + ($_ -split "`t")[0] })
+    Stop-Snapshot (@(
+      "Refusing to snapshot: an ignore rule of this project covers the coop folder, so git would leave new coop records out of every snapshot.",
+      "The rule (file:line:pattern):"
+    ) + $rules + @(
+      "A snapshot of coop needs that rule gone. Whether to change the project's ignore rules is for the operator to decide."
     ))
   }
 

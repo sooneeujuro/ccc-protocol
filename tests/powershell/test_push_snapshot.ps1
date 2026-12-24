@@ -297,6 +297,42 @@ Test-Case 'refuses on a detached HEAD' {
   Assert-Refusal $fixture @('is not on a branch')
 }
 
+Test-Case 'refuses when an ignore rule of the project covers coop' {
+  # coop ignored and no longer tracked: no change under it ever shows up.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Write-Utf8File (Join-Path $project '.gitignore') "coop/`n"
+  $null = Invoke-Git @('-C', $project, 'rm', '-r', '--quiet', '--cached', 'coop')
+  $null = Invoke-Git @('-C', $project, 'add', '.gitignore')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'ignore coop')
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', 'origin', 'work')
+  Add-CoopChanges $project
+  Assert-Refusal $fixture @('an ignore rule of this project covers the coop folder', "The rule (file:line:pattern):`n  .gitignore:1:coop/`n", 'is for the operator to decide') -Absent @('No coop changes to snapshot.')
+  Assert-Refusal $fixture @('  .gitignore:1:coop/') @('-DryRun') -Absent @('No coop changes to snapshot.')
+}
+
+Test-Case 'refuses an ignored coop folder even when its files are tracked' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $project '.git') 'info') 'exclude') "/coop`n"
+  Add-CoopChanges $project
+  Assert-Refusal $fixture @('an ignore rule of this project covers the coop folder', 'info/exclude:1:/coop')
+}
+
+Test-Case 'an ignore rule that re-includes coop does not stop the snapshot' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  Write-Utf8File (Join-Path (Join-Path (Join-Path $project '.git') 'info') 'exclude') "/*`n!/coop/`n"
+  Add-CoopChanges $project
+  $before = Get-Head $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  $committed = @(Invoke-Git @('-C', $project, 'diff', '--name-only', $before, 'HEAD')) -join ','
+  Assert-Equal 'coop/chat.md,coop/reports/001_report.md' $committed 'the snapshot commit holds the coop changes'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote'
+}
+
 Test-Case 'pushes to the named remote even when push defaults point elsewhere' {
   $fixture = New-TestProject
   $project = $fixture.Project
