@@ -388,13 +388,18 @@ try {
   # staged, so a refused snapshot leaves the project as it was.
   $head = Invoke-Native git @("symbolic-ref", "--quiet", "HEAD")
   if ($head.ExitCode -ne 0 -or $head.Output.Count -eq 0) {
-    # git leaves the branch while a rebase is under way, and keeps a folder for it.
+    # git leaves the branch while a rebase is under way, and keeps a folder for
+    # it. "git am" stays where it is; it uses rebase-apply too and marks it with
+    # a file "applying". In a linked worktree git answers with a full path, and
+    # a Korean folder name in it arrives garbled unless the console is set to
+    # UTF-8. The relative path leaves out the folders above both checkouts.
     foreach ($name in @("rebase-merge", "rebase-apply")) {
-      $folder = Invoke-Native git @("rev-parse", "--git-path", $name)
-      if ($folder.ExitCode -eq 0 -and (Test-Path -LiteralPath $folder.Output[0])) {
+      $paths = (Invoke-Native git @("rev-parse", "--git-path", $name, "--path-format=relative", "--git-path", $name)).Output
+      $folder = $paths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+      if ($folder -and -not (Test-Path -LiteralPath "$folder/applying")) {
         Stop-Snapshot @(
           "Refusing to snapshot: this project has a rebase in progress, and until it is finished it is not on a branch.",
-          "Resolve what is left of its conflicts under coop, stage all of coop (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
+          "Resolve its conflicts, also those outside coop, and stage the files (git status lists them). Stage all of coop as well (git add coop). Any other tracked file that has changed has to be staged too, or put aside (git stash push -- <file>). Then finish the rebase (git rebase --continue) and run the snapshot again."
         )
       }
     }
@@ -496,14 +501,14 @@ try {
   if ($conflicts.Count -gt 0) {
     Write-Host "Refusing to snapshot: this project has conflicts under coop that are not resolved:"
     Write-PendingPaths $conflicts
-    $resolve = "Resolve them"
-    if ($unfinished) { $resolve += " and finish the $unfinished (git $unfinished --continue)" }
+    $resolve = "Resolve them and stage the files"
+    if ($unfinished) { $resolve = "Resolve them and any conflicts outside coop, stage the files (git status lists them), finish the $unfinished (git $unfinished --continue)" }
     Stop-Snapshot @("Staging these files would mark them as resolved just as they are, with any conflict markers in them. $resolve, then run the snapshot again.")
   }
   if ($unfinished) {
     Stop-Snapshot @(
       "Refusing to snapshot: this project has a $unfinished in progress, and coop changes have to wait until that is finished.",
-      "Finish the $unfinished (git $unfinished --continue), then run the snapshot again."
+      "Resolve its conflicts, also those outside coop, and stage the files (git status lists them), finish the $unfinished (git $unfinished --continue), then run the snapshot again."
     )
   }
 
