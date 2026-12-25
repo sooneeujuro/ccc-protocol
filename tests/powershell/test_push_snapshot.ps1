@@ -544,8 +544,16 @@ Test-Case 'refuses when the upstream branch has another name' {
 
 Test-Case 'refuses on a detached HEAD' {
   $fixture = New-TestProject
-  $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '--detach')
-  Add-CoopChanges $fixture.Project
+  $project = $fixture.Project
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '--detach')
+  Add-CoopChanges $project
+  Assert-Refusal $fixture @('is not on a branch') -Absent @('rebase')
+
+  # git am, stopped at a patch that is in the project already, keeps a folder
+  # that a rebase uses as well. git rebase --continue refuses then.
+  $patch = [string](Invoke-Git @('-C', $project, 'format-patch', '-1', '--output-directory', $fixture.Root))
+  try { $null = Invoke-Git @('-C', $project, 'am', $patch) } catch { }
+  Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $project '.git') 'rebase-apply') 'applying')) 'git am has stopped'
   Assert-Refusal $fixture @('is not on a branch') -Absent @('rebase')
 }
 

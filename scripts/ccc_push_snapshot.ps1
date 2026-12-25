@@ -388,10 +388,12 @@ try {
   # staged, so a refused snapshot leaves the project as it was.
   $head = Invoke-Native git @("symbolic-ref", "--quiet", "HEAD")
   if ($head.ExitCode -ne 0 -or $head.Output.Count -eq 0) {
-    # git leaves the branch while a rebase is under way, and keeps a folder for it.
+    # git leaves the branch while a rebase is under way, and keeps a folder for
+    # it. "git am" stays where it is; it uses rebase-apply too and marks it with
+    # a file "applying".
     foreach ($name in @("rebase-merge", "rebase-apply")) {
       $folder = Invoke-Native git @("rev-parse", "--git-path", $name)
-      if ($folder.ExitCode -eq 0 -and (Test-Path -LiteralPath $folder.Output[0])) {
+      if ($folder.ExitCode -eq 0 -and (Test-Path -LiteralPath $folder.Output[0]) -and -not (Test-Path -LiteralPath "$($folder.Output[0])/applying")) {
         Stop-Snapshot @(
           "Refusing to snapshot: this project has a rebase in progress, and until it is finished it is not on a branch.",
           "Resolve its conflicts, also those outside coop, and stage the files (git status lists them). Stage all of coop as well (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
