@@ -34,9 +34,9 @@ When one of these does not hold, the script prints what to do and ends with
 exit code 1, and nothing is staged, committed or pushed. The same goes for a
 project whose ignore rules cover the coop folder, because git would leave new
 coop records out of every snapshot, and for conflicts under coop that are not
-resolved, because staging the files would mark them as resolved with the
-conflict markers still in them. A failing git commit or git push ends with
-exit code 1 as well.
+resolved, because staging the files would mark them as resolved just as they
+are, with any conflict markers in them. A failing git commit or git push ends
+with exit code 1 as well.
 
 A snapshot commit whose push failed stays on the local branch, and the next
 run sends it. That run needs no new change under coop: when there is nothing
@@ -358,15 +358,16 @@ try {
   $pending = $status.Output
 
   # Paths with an unresolved conflict, by the letters that git gives them.
-  # "git add" marks such a path as resolved although the file still holds
-  # both versions between conflict markers. In a merge the commit then fails
-  # and the conflict is gone from the status all the same; after a "git stash
-  # pop" the file would be committed and pushed as it is.
+  # "git add" marks such a path as resolved whatever the file holds: both
+  # versions between conflict markers, or the changed version of a file that
+  # the other side deleted. In a merge the commit then fails and the conflict
+  # is gone from the status all the same; after a "git stash pop" the file
+  # would be committed and pushed as it is.
   $conflicts = @($pending | Where-Object { $_ -cmatch '^(DD|AU|UD|UA|DU|AA|UU) ' })
   if ($conflicts.Count -gt 0) {
     Write-Host "Refusing to snapshot: this project has conflicts under coop that are not resolved:"
     Write-PendingPaths $conflicts
-    Stop-Snapshot @("Staging these files would mark them as resolved with the conflict markers still in them. Resolve them, then run the snapshot again.")
+    Stop-Snapshot @("Staging these files would mark them as resolved just as they are, with any conflict markers in them. Resolve them, then run the snapshot again.")
   }
 
   # Coop records that are committed but, as far as this clone knows, not on

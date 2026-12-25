@@ -833,6 +833,30 @@ Test-Case 'refuses while a conflict under coop is not resolved' {
   Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/chat.md')
 }
 
+Test-Case 'refuses conflicts that leave no conflict markers as well' {
+  # Of a file that one side deleted and the other changed, git keeps the
+  # changed version, without markers. Of one that both sides added it keeps
+  # both versions, between markers.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $state = Join-Path (Join-Path $project 'coop') 'RUN_STATE.md'
+  $report = Join-Path (Join-Path (Join-Path $project 'coop') 'reports') 'synthetic.md'
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '-b', 'side')
+  $null = Invoke-Git @('-C', $project, 'rm', '--quiet', '--', 'coop/RUN_STATE.md')
+  Write-Utf8File $report "synthetic report, version of the side branch`n"
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'coop')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'edits on the side branch')
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', 'work')
+  [System.IO.File]::AppendAllText($state, "synthetic line on the work branch`n")
+  Write-Utf8File $report "synthetic report, version of the work branch`n"
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'coop')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'edits on the work branch')
+  try { $null = Invoke-Git @('-C', $project, 'merge', '--quiet', 'side') } catch { }
+  Assert-True (-not [System.IO.File]::ReadAllText($state).Contains('<<<<<<<')) 'the changed file holds no conflict markers'
+  Assert-Refusal $fixture @('UD coop/RUN_STATE.md', 'AA coop/reports/synthetic.md', 'just as they are, with any conflict markers in them')
+  Assert-Refusal $fixture @('UD coop/RUN_STATE.md', 'AA coop/reports/synthetic.md') @('-DryRun') -Absent @('Would commit')
+}
+
 Test-Case 'a first push that failed is sent by the next run' {
   # A branch whose upstream is configured but was never pushed: the project
   # has no remote-tracking branch that tells what the remote holds.
