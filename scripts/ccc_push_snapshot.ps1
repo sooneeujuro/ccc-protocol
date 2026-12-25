@@ -501,14 +501,14 @@ try {
   if ($conflicts.Count -gt 0) {
     Write-Host "Refusing to snapshot: this project has conflicts under coop that are not resolved:"
     Write-PendingPaths $conflicts
-    $resolve = "Resolve them"
-    if ($unfinished) { $resolve += " and finish the $unfinished (git $unfinished --continue)" }
+    $resolve = "Resolve them and stage the files"
+    if ($unfinished) { $resolve = "Resolve them and any conflicts outside coop, stage the files (git status lists them), finish the $unfinished (git $unfinished --continue)" }
     Stop-Snapshot @("Staging these files would mark them as resolved just as they are, with any conflict markers in them. $resolve, then run the snapshot again.")
   }
   if ($unfinished) {
     Stop-Snapshot @(
       "Refusing to snapshot: this project has a $unfinished in progress, and coop changes have to wait until that is finished.",
-      "Finish the $unfinished (git $unfinished --continue), then run the snapshot again."
+      "Resolve its conflicts, also those outside coop, and stage the files (git status lists them), finish the $unfinished (git $unfinished --continue), then run the snapshot again."
     )
   }
 

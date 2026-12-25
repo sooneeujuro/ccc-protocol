@@ -936,13 +936,13 @@ Test-Case 'refuses while a conflict under coop is not resolved' {
   Assert-Equal 1 $rejected.ExitCode ('a rejected push exits with code 1: ' + $rejected.Text)
   try { $null = Invoke-Git @('-C', $project, 'pull', '--quiet', '--no-rebase', 'origin', 'work') } catch { }
   Assert-True (@(Invoke-Git @('-C', $project, 'ls-files', '--unmerged')).Count -gt 0) 'the pull left a conflict'
-  Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/operator/commands.md', 'Resolve them and finish the merge (git merge --continue), then run the snapshot again.')
+  Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/operator/commands.md', 'Resolve them and any conflicts outside coop, stage the files (git status lists them), finish the merge (git merge --continue), then run the snapshot again.')
   Assert-Refusal $fixture @('UU coop/operator/commands.md') @('-DryRun') -Absent @('Would commit')
 
-  # Resolved and staged is only the first half of what the text asks for.
+  # Resolved and staged is not yet all that the text asks for.
   Write-Utf8File $commands "# Operator Commands`n`n- CMD-1 synthetic command, handled`n"
   $null = Invoke-Git @('-C', $project, 'add', '--', 'coop/operator/commands.md')
-  $expected = @('this project has a merge in progress', 'Finish the merge (git merge --continue), then run the snapshot again.')
+  $expected = @('this project has a merge in progress', 'finish the merge (git merge --continue), then run the snapshot again.')
   Assert-Refusal $fixture $expected
   Assert-Refusal $fixture $expected @('-DryRun') -Absent @('Would commit')
 
@@ -962,12 +962,41 @@ Test-Case 'refuses while a conflict under coop is not resolved' {
   Assert-Equal 0 $between.ExitCode ('the snapshot in between exits zero: ' + $between.Text)
   try { $null = Invoke-Git @('-C', $project, 'stash', 'pop') } catch { }
   Assert-True ([System.IO.File]::ReadAllText($chat).Contains('<<<<<<<')) 'the file holds conflict markers'
-  Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/chat.md', 'Resolve them, then run the snapshot again.')
+  Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/chat.md', 'Resolve them and stage the files, then run the snapshot again.')
   Write-Utf8File $chat "# CCC Chat`n`n2026-12-24 09:05 agent-a: synthetic lines, resolved`n"
   $null = Invoke-Git @('-C', $project, 'add', '--', 'coop/chat.md')
   $resolved = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
   Assert-Equal 0 $resolved.ExitCode ('there is no merge to finish, so the next run exits zero: ' + $resolved.Text)
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the resolved file is on the remote'
+}
+
+Test-Case 'the way out of a merge works for a conflict outside coop' {
+  # The texts named only "git merge --continue", which git refused: src/app.txt
+  # had a conflict as well.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $source = Join-Path (Join-Path $project 'src') 'app.txt'
+  $chat = Join-Path (Join-Path $project 'coop') 'chat.md'
+  foreach ($branch in @('side', 'work')) {
+    $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '-B', $branch, 'origin/work')
+    Write-Utf8File $source "synthetic project source, $branch branch`n"
+    [System.IO.File]::AppendAllText($chat, "2026-12-25 09:00 agent-a: synthetic line on the $branch branch`n")
+    $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', "edits on the $branch branch")
+  }
+  try { $null = Invoke-Git @('-C', $project, 'merge', '--quiet', 'side') } catch { }
+  $wayOut = 'stage the files (git status lists them), finish the merge (git merge --continue), then run the snapshot again.'
+  Assert-Refusal $fixture @('UU coop/chat.md', "Resolve them and any conflicts outside coop, $wayOut")
+
+  Write-Utf8File $chat "# CCC Chat`n`n2026-12-25 09:00 agent-a: synthetic lines, resolved`n"
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'coop/chat.md')
+  Assert-Refusal $fixture @('has a merge in progress', "Resolve its conflicts, also those outside coop, and $wayOut")
+  Assert-True (@(Invoke-Git @('-C', $project, 'status', '--porcelain')) -ccontains 'UU src/app.txt') 'git status lists the file'
+  Write-Utf8File $source "synthetic project source, both branches`n"
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'src/app.txt')
+  $null = Invoke-Git @('-C', $project, 'merge', '--continue')
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run after the merge exits zero: ' + $sent.Text)
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the merge is on the remote'
 }
 
 Test-Case 'refuses coop changes while a merge, a cherry-pick or a revert is not finished' {
@@ -1006,7 +1035,7 @@ Test-Case 'refuses coop changes while a merge, a cherry-pick or a revert is not 
 
   # A cherry-pick that stops with a conflict under coop.
   try { $null = Invoke-Git @('-C', $project, 'cherry-pick', 'side') } catch { }
-  Assert-Refusal $fixture @('UU coop/chat.md', 'Resolve them and finish the cherry-pick (git cherry-pick --continue), then run the snapshot again.')
+  Assert-Refusal $fixture @('UU coop/chat.md', 'finish the cherry-pick (git cherry-pick --continue), then run the snapshot again.')
   Write-Utf8File $chat "# CCC Chat`n`n2026-12-24 09:10 agent-a: synthetic lines, resolved`n"
   $null = Invoke-Git @('-C', $project, 'add', '--', 'coop/chat.md')
   $expected = @('this project has a cherry-pick in progress', 'git cherry-pick --continue')
