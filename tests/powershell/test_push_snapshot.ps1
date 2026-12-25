@@ -403,6 +403,28 @@ Test-Case 'a file name outside ASCII is listed as git writes it, with the plain 
   Assert-Contains $text "R  $escaped -> $renamed`n$plain -> `"coop/reports/$word 2.md`"`n" 'both names of a renamed file follow in plain text'
 }
 
+Test-Case 'file names are listed alike when git is set to write them unescaped' {
+  # core.quotePath=false, a common setting where file names are not ASCII. git
+  # then writes the bytes of a name as they are. PowerShell reads them in the
+  # console code page, which can turn them into another name, and a character
+  # that turns the writing direction would reach the console.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $reports = Join-Path (Join-Path $project 'coop') 'reports'
+  $word = -join [char[]](0xBCF4, 0xACE0, 0xC11C)
+  Write-Utf8File (Join-Path $reports "$word 1.md") "synthetic report`n"
+  Write-Utf8File (Join-Path $reports ('dir' + [char]0x202E + 'dm.txt')) "synthetic report`n"
+  $usual = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $usual.ExitCode ('dry run exits zero: ' + $usual.Text)
+
+  $null = Invoke-Git @('-C', $project, 'config', 'core.quotePath', 'false')
+  $unescaped = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Equal 0 $unescaped.ExitCode ('dry run exits zero with core.quotePath=false: ' + $unescaped.Text)
+  Assert-Contains $unescaped.Text '?? "coop/reports/\353\263\264\352\263\240\354\204\234 1.md"' 'the list has the escaped name, which every code page carries'
+  Assert-Contains $unescaped.Text '?? "coop/reports/dir\342\200\256dm.txt"' 'the name with a direction mark is escaped as well'
+  Assert-Equal $usual.Text $unescaped.Text 'the setting makes no difference to the dry run'
+}
+
 Test-Case 'a name that could mislead in plain text gets no second line' {
   $utf8 = New-Object System.Text.UTF8Encoding($false)
   if (-not (Test-ConsoleEncoding $utf8)) {

@@ -53,11 +53,12 @@ lists those earlier commits before it pushes, as far as the last fetch or push
 tells.
 
 The coop paths of a snapshot are listed as git names them. git writes a path
-with characters outside ASCII, a Korean file name for one, as octal escapes;
-under such a line the script repeats the path in plain text, after "=". That
-second line is left out when the output encoding of the console cannot show
-the name, when another program captures the output and that encoding is not
-UTF-8, and when the name holds control or formatting characters.
+with characters outside ASCII, a Korean file name for one, as octal escapes,
+here also when core.quotePath is off; under such a line the script repeats
+the path in plain text, after "=". That second line is left out when the
+output encoding of the console cannot show the name, when another program
+captures the output and that encoding is not UTF-8, and when the name holds
+control or formatting characters.
 
 Naming the remote, giving a branch its upstream and allowing a public
 repository are left to the operator: the script changes none of them, and an
@@ -341,8 +342,10 @@ try {
 
   # The coop paths a snapshot takes, found without staging anything.
   # "--no-optional-locks" keeps git from rewriting the index file with
-  # refreshed timestamps while it looks.
-  $status = Invoke-Native git @("--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", "coop")
+  # refreshed timestamps while it looks. "core.quotePath=true" gets names
+  # outside ASCII in the escaped form that Write-PendingPaths relies on, also
+  # where the operator's git is set to write them raw.
+  $status = Invoke-Native git @("--no-optional-locks", "-c", "core.quotePath=true", "status", "--porcelain", "--untracked-files=all", "--", "coop")
   if ($status.ExitCode -ne 0) {
     Stop-Snapshot (@("git status failed (exit code $($status.ExitCode)).") + $status.Lines)
   }
