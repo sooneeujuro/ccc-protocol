@@ -357,10 +357,21 @@ Test-Case 'a file name outside ASCII is listed as git writes it, with the plain 
   $second = @($text -split "`n" | Where-Object { $_.StartsWith('     = ') })
   Assert-Equal 1 $second.Count 'only the path outside ASCII gets a second line'
 
-  # Code page 949, the console of a Korean Windows system, can show the word.
+  # Code page 949, the console of a Korean Windows system, holds the word. A
+  # console window shows it. Output that a program captures is bytes in that
+  # code page, which a reader that expects UTF-8 cannot make out, so there
+  # the list stays ASCII. Which of the two this run is depends on how the
+  # test file was started: run_tests.ps1 captures its output.
   $korean = [System.Text.Encoding]::GetEncoding(949)
   if (Test-ConsoleEncoding $korean) {
-    Assert-Contains (Get-DryRunText $project $korean) "?? $escaped`n$plain`n" 'the plain text is shown under code page 949'
+    $text = Get-DryRunText $project $korean
+    Assert-Contains $text "?? $escaped`n" 'the line of git is there under code page 949'
+    if ([Console]::IsOutputRedirected) {
+      Assert-NotContains $text '     = ' 'no second line in captured output under code page 949'
+    }
+    else {
+      Assert-Contains $text "?? $escaped`n$plain`n" 'the plain text is shown in a console window under code page 949'
+    }
   }
   else {
     Write-Host '       not checked here: code page 949 cannot be set on this console'

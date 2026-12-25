@@ -56,7 +56,8 @@ The coop paths of a snapshot are listed as git names them. git writes a path
 with characters outside ASCII, a Korean file name for one, as octal escapes;
 under such a line the script repeats the path in plain text, after "=". That
 second line is left out when the output encoding of the console cannot show
-the name, and when the name holds control or formatting characters.
+the name, when another program captures the output and that encoding is not
+UTF-8, and when the name holds control or formatting characters.
 
 Naming the remote, giving a branch its upstream and allowing a public
 repository are left to the operator: the script changes none of them, and an
@@ -205,6 +206,13 @@ function Get-DestinationLines {
 # of writing direction and the like. Whoever writes into coop picks the file
 # names, and such a name could redraw or reorder the list in front of the
 # operator. Characters beyond the basic plane go the same way.
+#
+# Output that another program captures leaves this process as bytes in the
+# console code page, and the reader, an agent's shell for one, often takes
+# them for UTF-8: a name in code page 949 arrives there as garbage. Captured
+# output therefore gets the plain line only when the console encoding is
+# UTF-8. A console window shows it under any code page that holds the
+# characters.
 function Write-PendingPaths {
   param([string[]]$Lines)
   foreach ($line in $Lines) {
@@ -221,7 +229,8 @@ function Write-PendingPaths {
         return (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes)
       })
       $console = [Console]::OutputEncoding
-      if ($text -cne $line -and $text -notmatch '[\p{C}\p{Zl}\p{Zp}]' -and $console.GetString($console.GetBytes($text)) -ceq $text) {
+      $arrives = ($console.CodePage -eq 65001 -or -not [Console]::IsOutputRedirected)
+      if ($text -cne $line -and $text -notmatch '[\p{C}\p{Zl}\p{Zp}]' -and $arrives -and $console.GetString($console.GetBytes($text)) -ceq $text) {
         # Without the two status letters and the blank that start the line.
         $plain = $text.Substring(3)
       }
