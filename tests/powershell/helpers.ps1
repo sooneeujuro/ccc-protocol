@@ -146,7 +146,7 @@ function Set-TestEnvironment {
 
 # Points git at an empty configuration and allows local transports only, so
 # the throwaway repositories ignore the developer's settings (signing, hooks,
-# URL rewrites) and can never reach the network.
+# URL rewrites) and can never reach the network or open an editor.
 function Use-IsolatedGit {
   $configFile = Join-Path (New-TempRoot) 'gitconfig'
   [System.IO.File]::WriteAllText($configFile, '')
@@ -155,6 +155,7 @@ function Use-IsolatedGit {
   Set-TestEnvironment 'GIT_CONFIG_COUNT' '0'
   Set-TestEnvironment 'GIT_ALLOW_PROTOCOL' 'file'
   Set-TestEnvironment 'GIT_TERMINAL_PROMPT' '0'
+  Set-TestEnvironment 'GIT_EDITOR' ':'
 }
 
 # Runs git for test setup and inspection. Throws when git fails and returns

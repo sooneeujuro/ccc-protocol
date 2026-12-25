@@ -35,8 +35,10 @@ exit code 1, and nothing is staged, committed or pushed. The same goes for a
 project whose ignore rules cover the coop folder, because git would leave new
 coop records out of every snapshot, and for conflicts under coop that are not
 resolved, because staging the files would mark them as resolved just as they
-are, with any conflict markers in them. A failing git commit or git push ends
-with exit code 1 as well.
+are, with any conflict markers in them. Coop changes also have to wait until
+a merge or a cherry-pick in progress is finished: git does not commit coop
+alone before that. A failing git commit or git push ends with exit code 1 as
+well.
 
 A snapshot commit whose push failed stays on the local branch, and the next
 run sends it. That run needs no new change under coop: when there is nothing
@@ -460,6 +462,15 @@ try {
   }
   $pending = $status.Output
 
+  # git refuses to commit coop alone during a merge or a cherry-pick, also
+  # when every conflict is resolved and staged. The coop changes would stay
+  # behind in the index then, as part of the merge.
+  $unfinished = ""
+  if ($pending.Count -gt 0) {
+    if ((Invoke-Native git @("rev-parse", "--quiet", "--verify", "MERGE_HEAD")).ExitCode -eq 0) { $unfinished = "merge" }
+    elseif ((Invoke-Native git @("rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD")).ExitCode -eq 0) { $unfinished = "cherry-pick" }
+  }
+
   # Paths with an unresolved conflict, by the letters that git gives them.
   # "git add" marks such a path as resolved whatever the file holds: both
   # versions between conflict markers, or the changed version of a file that
@@ -470,7 +481,15 @@ try {
   if ($conflicts.Count -gt 0) {
     Write-Host "Refusing to snapshot: this project has conflicts under coop that are not resolved:"
     Write-PendingPaths $conflicts
-    Stop-Snapshot @("Staging these files would mark them as resolved just as they are, with any conflict markers in them. Resolve them, then run the snapshot again.")
+    $resolve = "Resolve them"
+    if ($unfinished) { $resolve += " and finish the $unfinished (git $unfinished --continue)" }
+    Stop-Snapshot @("Staging these files would mark them as resolved just as they are, with any conflict markers in them. $resolve, then run the snapshot again.")
+  }
+  if ($unfinished) {
+    Stop-Snapshot @(
+      "Refusing to snapshot: this project has a $unfinished in progress, and git does not commit coop alone before that is finished.",
+      "Finish the $unfinished (git $unfinished --continue), then run the snapshot again."
+    )
   }
 
   # A run that finds nothing to commit may still have coop records to send
