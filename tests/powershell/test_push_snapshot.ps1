@@ -890,7 +890,7 @@ Test-Case 'refuses while a conflict under coop is not resolved' {
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the resolved file is on the remote'
 }
 
-Test-Case 'refuses coop changes while a merge or a cherry-pick is not finished' {
+Test-Case 'refuses coop changes while a merge, a cherry-pick or a revert is not finished' {
   $fixture = New-TestProject
   $project = $fixture.Project
   $source = Join-Path (Join-Path $project 'src') 'app.txt'
@@ -936,6 +936,21 @@ Test-Case 'refuses coop changes while a merge or a cherry-pick is not finished' 
   $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
   Assert-Equal 0 $sent.ExitCode ('the run after the cherry-pick exits zero: ' + $sent.Text)
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the picked commit is on the remote'
+
+  # A revert that stops with a conflict outside coop. git would commit coop
+  # now and drop the revert.
+  foreach ($edit in @('first', 'second')) {
+    Write-Utf8File $source "synthetic project source, $edit edit`n"
+    $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', "$edit source edit")
+  }
+  try { $null = Invoke-Git @('-C', $project, 'revert', '--no-edit', 'HEAD~1') } catch { }
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:20 agent-a: synthetic line during the revert`n")
+  $expected = @('this project has a revert in progress', 'git revert --continue')
+  Assert-Refusal $fixture $expected
+  Assert-Refusal $fixture $expected @('-DryRun') -Absent @('Would commit')
+  $null = Invoke-Git @('-C', $project, 'revert', '--abort')
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run after the revert exits zero: ' + $sent.Text)
 }
 
 Test-Case 'refuses conflicts that leave no conflict markers as well' {
