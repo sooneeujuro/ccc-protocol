@@ -48,8 +48,9 @@ long as that push fails. Commits that leave coop alone are no reason to push.
 The script does not pull: when the remote branch has moved on, the push is
 rejected until the operator has brought the local branch up to date.
 
-What the remote has is taken from the last fetch or push. Not every clone
-keeps a record of that for the branch: one made with --depth does not, and
+What the remote has is taken from the last fetch or push. git does not keep a
+record of that for every branch: a clone made with --depth or --single-branch
+has it for the branch that was cloned but not for one made later, and
 "git fetch --prune" removes it once the branch is deleted on the remote. And
 for a remote with several push URLs git keeps one record, which a push to the
 first of them already moves. In these cases a run that finds nothing to
@@ -63,8 +64,8 @@ the branch again.
 A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
 files in them, so name a remote that may hold the whole project. The script
-lists those earlier commits before it pushes, as far as the last fetch or push
-tells.
+lists those earlier commits before it pushes, as far as it knows what the
+remote has.
 
 The coop paths of a snapshot are listed as git names them. git writes a path
 with characters outside ASCII, a Korean file name for one, as octal escapes,
@@ -88,7 +89,9 @@ The commit message. Defaults to "ccc: heartbeat snapshot <date and time>".
 .PARAMETER DryRun
 Shows which coop paths the snapshot would commit, where it would push them and
 which earlier commits of the branch would travel along, and changes nothing:
-the index, the branch and the remote stay as they are.
+the index, the branch and the remote stay as they are. When a run would have
+to fetch a commit to tell whether an earlier snapshot is missing on the
+remote, the dry run leaves that open and says so.
 
 .PARAMETER AllowPublic
 Lets the snapshot go to a repository that gh reports as PUBLIC. For a project
