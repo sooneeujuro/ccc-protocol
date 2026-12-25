@@ -607,26 +607,34 @@ Test-Case 'names a rebase that is not finished, and the way out of it works' {
 
 Test-Case 'the way out of a rebase works for a conflict outside coop' {
   # The branch is rebased as a whole. "git add coop" alone left src/app.txt
-  # unresolved, and git refused to go on.
+  # unresolved, and git refused to go on. It also refuses while another tracked
+  # file has changed, and does not name that file.
   $fixture = New-TestProject
   $project = $fixture.Project
   $source = Join-Path (Join-Path $project 'src') 'app.txt'
+  $notes = Join-Path $project 'notes.txt'
   $null = Invoke-Git @('-C', $project, 'config', 'rebase.backend', 'apply')
   $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '-b', 'side')
   Write-Utf8File $source "synthetic project source, side branch`n"
-  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', 'source edit on the side branch')
+  Write-Utf8File $notes "synthetic notes`n"
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'src/app.txt', 'notes.txt')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'source edit on the side branch')
   $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', 'work')
   Write-Utf8File $source "synthetic project source, work branch`n"
   $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', 'source edit on the work branch')
   try { $null = Invoke-Git @('-C', $project, 'rebase', '--quiet', 'side') } catch { }
-  Assert-Refusal $fixture @('has a rebase in progress', 'also those outside coop, and stage the files (git status lists them)', 'git add coop', 'git rebase --continue')
+  [System.IO.File]::AppendAllText($notes, "a line written meanwhile`n")
+  Assert-Refusal $fixture @('has a rebase in progress', 'also those outside coop, and stage the files (git status lists them)', 'git add coop', 'git stash push -- <file>', 'git rebase --continue')
 
   Write-Utf8File $source "synthetic project source, both branches`n"
-  Assert-Equal 'UU src/app.txt' (@(Invoke-Git @('-C', $project, 'status', '--porcelain')) -join ',') 'git status lists the file'
+  Assert-Equal ' M notes.txt,UU src/app.txt' (@(Invoke-Git @('-C', $project, 'status', '--porcelain')) -join ',') 'git status lists both files'
   $null = Invoke-Git @('-C', $project, 'add', '--', 'src/app.txt')
   $null = Invoke-Git @('-C', $project, 'add', 'coop')
+  $null = Invoke-Git @('-C', $project, 'stash', 'push', '--quiet', '--', 'notes.txt')
   $null = Invoke-Git @('-C', $project, '-c', 'core.editor=true', 'rebase', '--continue')
   Assert-Equal 'work' ([string](Invoke-Git @('-C', $project, 'symbolic-ref', '--short', 'HEAD'))) 'the rebase is finished and the project is on its branch'
+  $null = Invoke-Git @('-C', $project, 'stash', 'pop', '--quiet')
+  Assert-Contains ([System.IO.File]::ReadAllText($notes)) 'written meanwhile' 'the change put aside is back'
 }
 
 Test-Case 'a tag with the name of the branch does not stop the snapshot' {

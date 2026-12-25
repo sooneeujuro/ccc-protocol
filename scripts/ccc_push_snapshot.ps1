@@ -399,7 +399,7 @@ try {
       if ($folder -and -not (Test-Path -LiteralPath "$folder/applying")) {
         Stop-Snapshot @(
           "Refusing to snapshot: this project has a rebase in progress, and until it is finished it is not on a branch.",
-          "Resolve its conflicts, also those outside coop, and stage the files (git status lists them). Stage all of coop as well (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
+          "Resolve its conflicts, also those outside coop, and stage the files (git status lists them). Stage all of coop as well (git add coop). Any other tracked file that has changed has to be staged too, or put aside (git stash push -- <file>). Then finish the rebase (git rebase --continue) and run the snapshot again."
         )
       }
     }
