@@ -42,11 +42,19 @@ A snapshot commit whose push failed stays on the local branch, and the next
 run sends it. That run needs no new change under coop: when there is nothing
 to commit, the script still pushes the branch if it holds commits with coop
 records that the remote does not have yet, and it ends with exit code 1 as
-long as that push fails. What the remote has is taken from the last fetch or
-push; of a branch that was never fetched or pushed, nothing is known to be
-there. Commits that leave coop alone are no reason to push. The script does
-not pull: when the remote branch has moved on, the push is rejected until the
-operator has brought the local branch up to date.
+long as that push fails. Commits that leave coop alone are no reason to push.
+The script does not pull: when the remote branch has moved on, the push is
+rejected until the operator has brought the local branch up to date.
+
+What the remote has is taken from the last fetch or push. Not every clone
+keeps a record of that for the branch: one made with --depth does not, and
+"git fetch --prune" removes it once the branch is deleted on the remote. A
+run that finds nothing to commit then asks the repository behind each push
+URL. It pushes when coop records are missing there, also when the repository
+is still empty, and it ends with exit code 1 when one of them cannot be
+asked. When one has other branches but not this one, the run refuses: it does
+not put back a branch that was deleted there. A run with new coop changes
+pushes without asking, and that creates the branch again.
 
 A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
@@ -192,6 +200,109 @@ function Get-DestinationLines {
   return $lines
 }
 
+# Ends the script with exit code 1 because the branch is not where its
+# snapshots go, and shows the operator the command that puts it there. That
+# command publishes the whole branch, so the remote is looked up before the
+# command is shown: a PUBLIC one is refused here, not after the operator has
+# pushed to it.
+function Stop-MissingBranch {
+  param([string]$Found, [string[]]$Urls, [string]$Remote, [string]$Branch, [string]$BranchArgument, [bool]$AllowPublic)
+  $destination = @(Get-DestinationLines $Urls $Branch $AllowPublic)
+  Stop-Snapshot (@(
+    "Refusing to snapshot: branch '$Branch' $Found.",
+    "A snapshot is pushed to branch '$Branch' on remote '$Remote' (ccc.snapshotRemote) and nowhere else.",
+    "That remote is:"
+  ) + $destination + @(
+    "If the operator wants this branch there, this makes it the upstream, once:",
+    "",
+    "  git push --set-upstream $Remote $BranchArgument",
+    "",
+    "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
+  ))
+}
+
+# Runs a git command that has to tell what a push URL holds. When it fails,
+# nobody knows whether coop records are missing there. The script says so and
+# ends with exit code 1. "No coop changes to snapshot." would make a run look
+# quiet although a snapshot commit may have stayed behind.
+function Invoke-GitQuestion {
+  param([string[]]$Arguments, [string]$Branch, [string]$ShownUrl)
+  $answer = Invoke-Native git $Arguments
+  if ($answer.ExitCode -ne 0) {
+    Stop-Snapshot (@("Could not find out whether coop records committed earlier on '$Branch' are missing at ${ShownUrl}: git $($Arguments[0]) failed (exit code $($answer.ExitCode)). Nothing was pushed.") + $answer.Lines)
+  }
+  return $answer
+}
+
+# Looks for commits with coop records that the remote does not have yet: a
+# snapshot commit whose push failed, for one. Unsent tells whether there are
+# any. Range names all the commits that a push would carry and is empty when
+# they are not known. AsOf says how recent this is, and Note what a dry run
+# leaves open. Commits that leave coop alone are no reason to push.
+#
+# The remote-tracking branch of this clone answers without the network. A
+# missing one does not mean that the branch was never pushed: a clone made
+# with --depth or --single-branch keeps none for a branch that was made
+# later, and "git fetch --prune" removes that of a branch deleted on the
+# remote. A push on that guess would publish project commits that nobody
+# asked for, or put a deleted branch back. So the repositories behind the
+# push URLs are asked, which changes nothing there.
+function Get-UnsentRecords {
+  param([string[]]$Urls, [string]$Remote, [string]$Branch, [string]$BranchArgument, [bool]$AllowPublic, [bool]$DryRun)
+  $newest = @("log", "--max-count=1", "--format=%h")
+  $range = "$Branch@{upstream}..HEAD"
+  $found = Invoke-Native git ($newest + @($range, "--", "coop"))
+  if ($found.ExitCode -eq 0) {
+    return New-Object PSObject -Property @{ Unsent = ($found.Output.Count -gt 0); Range = $range; AsOf = "the last fetch or push"; Note = "" }
+  }
+
+  $unsent = $false
+  $range = ""
+  $note = ""
+  $found = Invoke-Native git ($newest + @("HEAD", "--", "coop"))
+  if ($found.ExitCode -eq 0 -and $found.Output.Count -gt 0) {
+    $known = @()
+    foreach ($url in $Urls) {
+      $shown = Hide-UrlCredential $url
+      $heads = Invoke-GitQuestion @("ls-remote", "--heads", $url) $Branch $shown
+      $there = ""
+      foreach ($line in $heads.Output) {
+        $commit, $name = $line -split "`t"
+        if ($name -ceq "refs/heads/$Branch") { $there = $commit }
+      }
+      if (-not $there) {
+        if ($heads.Output.Count -gt 0) {
+          Stop-MissingBranch "is not at $shown, which has other branches: it was deleted there, or never pushed" $Urls $Remote $Branch $BranchArgument $AllowPublic
+        }
+        # An empty repository: no push has reached it yet, not even the first.
+        $unsent = $true
+        continue
+      }
+      $found = Invoke-Native git ($newest + @("$there..HEAD", "--", "coop"))
+      if ($found.ExitCode -ne 0) {
+        # The branch has moved on there, to a commit that this clone does not
+        # have, and git cannot compare without it. The fetch stores that
+        # commit and moves no branch, no remote-tracking branch and no
+        # FETCH_HEAD. It is more than a dry run may do.
+        if ($DryRun) {
+          $note = "Left open by this dry run: '$Branch' at $shown is at a commit that this clone does not have. A snapshot run fetches it, to see whether coop records committed earlier are missing there."
+          continue
+        }
+        $null = Invoke-GitQuestion @("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", $url, "refs/heads/$Branch") $Branch $shown
+        $found = Invoke-GitQuestion ($newest + @("$there..HEAD", "--", "coop")) $Branch $shown
+      }
+      $known += $there
+      if ($found.Output.Count -gt 0) { $unsent = $true }
+    }
+    if ($known.Count -eq $Urls.Count) {
+      # What every push URL has: with one of them, the commit of the branch.
+      $base = Invoke-Native git (@("merge-base", "--octopus") + $known)
+      if ($base.Output.Count -gt 0) { $range = "$($base.Output[0])..HEAD" }
+    }
+  }
+  return New-Object PSObject -Property @{ Unsent = $unsent; Range = $range; AsOf = "now"; Note = $note }
+}
+
 # Prints the pending coop paths as git lists them. git puts a path with
 # characters outside ASCII in quotes and writes each byte of its UTF-8 form
 # as a backslash and three octal digits, which nobody reads at a glance, so
@@ -313,21 +424,7 @@ try {
     else {
       $found = "has no upstream branch"
     }
-    # The command below publishes the whole branch, so the remote is looked
-    # up before the command is shown: a PUBLIC one is refused here, not after
-    # the operator has pushed to it.
-    $destination = @(Get-DestinationLines $urls.Output $branch $AllowPublic)
-    Stop-Snapshot (@(
-      "Refusing to snapshot: branch '$branch' $found.",
-      "A snapshot is pushed to branch '$branch' on remote '$allowed' (ccc.snapshotRemote) and nowhere else.",
-      "That remote is:"
-    ) + $destination + @(
-      "If the operator wants this branch there, this makes it the upstream, once:",
-      "",
-      "  git push --set-upstream $allowed $branchArgument",
-      "",
-      "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
-    ))
+    Stop-MissingBranch $found $urls.Output $allowed $branch $branchArgument $AllowPublic
   }
 
   # An ignore rule that covers the coop folder makes git leave new coop files
@@ -370,43 +467,45 @@ try {
     Stop-Snapshot @("Staging these files would mark them as resolved just as they are, with any conflict markers in them. Resolve them, then run the snapshot again.")
   }
 
-  # Coop records that are committed but, as far as this clone knows, not on
-  # the remote: a snapshot commit whose push failed, for one. A run that finds
-  # nothing to commit still has those to send. Otherwise they would wait for
-  # the next change under coop, while every run in between reports that there
-  # is nothing to snapshot. Without a remote-tracking branch nothing of the
-  # branch is known to be on the remote. Commits that leave coop alone are no
-  # reason to push.
-  $unsent = Invoke-Native git @("log", "--max-count=1", "--format=%h", "$branch@{upstream}..HEAD", "--", "coop")
-  if ($unsent.ExitCode -ne 0) {
-    $unsent = Invoke-Native git @("log", "--max-count=1", "--format=%h", "HEAD", "--", "coop")
-  }
-  $resend = ($unsent.ExitCode -eq 0 -and $unsent.Output.Count -gt 0)
-  $earlier = "Coop records committed earlier on '$branch' are not known to be on '$allowed' (as of the last fetch or push)"
-  if ($pending.Count -eq 0 -and -not $resend) {
-    Write-Host "No coop changes to snapshot."
-    exit 0
+  # A run that finds nothing to commit may still have coop records to send
+  # that were committed earlier. Otherwise they would wait for the next change
+  # under coop, while every run in between reports that there is nothing to
+  # snapshot.
+  $range = "$branch@{upstream}..HEAD"
+  $asOf = "the last fetch or push"
+  $earlier = "Coop records committed earlier on '$branch' are not known to be on '$allowed'"
+  if ($pending.Count -eq 0) {
+    $records = Get-UnsentRecords $urls.Output $allowed $branch $branchArgument $AllowPublic $DryRun
+    if (-not $records.Unsent) {
+      Write-Host "No coop changes to snapshot."
+      if ($records.Note) { Write-Host $records.Note }
+      exit 0
+    }
+    $range = $records.Range
+    $asOf = $records.AsOf
   }
 
   $target = @("remote '$allowed', branch '$branch'") + @(Get-DestinationLines $urls.Output $branch $AllowPublic)
 
   # The earlier commits of the branch that the push carries as well, as far
-  # as this clone knows without asking the remote.
-  $unpushed = Invoke-Native git @("log", "--oneline", "--no-decorate", "$branch@{upstream}..HEAD")
-  if ($unpushed.ExitCode -ne 0) {
+  # as they are known by now. The remote is not asked for this list.
+  if ($range) {
+    $unpushed = Invoke-Native git @("log", "--oneline", "--no-decorate", $range)
+  }
+  if (-not $range -or $unpushed.ExitCode -ne 0) {
     $target += "Earlier commits of '$branch' that '$allowed' does not have yet travel with the push; they could not be listed."
   }
   elseif ($unpushed.Output.Count -eq 0) {
-    $target += "No earlier commit of '$branch' travels with the push (as of the last fetch or push)."
+    $target += "No earlier commit of '$branch' travels with the push (as of $asOf)."
   }
   else {
-    $target += "Earlier commits of '$branch' that travel with the push ('$allowed' did not have them at the last fetch or push):"
+    $target += "Earlier commits of '$branch' that travel with the push ('$allowed' does not have them as of $asOf):"
     foreach ($line in $unpushed.Output) { $target += "  $line" }
   }
 
   if ($DryRun) {
     if ($pending.Count -eq 0) {
-      Write-Host "Dry run. No coop changes to commit. $earlier, so the branch would be pushed."
+      Write-Host "Dry run. No coop changes to commit. $earlier (as of $asOf), so the branch would be pushed."
     }
     else {
       Write-Host "Dry run. Would commit:"
@@ -419,7 +518,7 @@ try {
   }
 
   if ($pending.Count -eq 0) {
-    Write-Host "No coop changes to commit. $earlier, so the branch is pushed."
+    Write-Host "No coop changes to commit. $earlier (as of $asOf), so the branch is pushed."
   }
   else {
     Write-Host "Committing coop changes:"
@@ -447,12 +546,13 @@ try {
         Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
       }
     }
-    elseif ($resend) {
-      Write-Host "Nothing under coop was left to commit. $earlier, so the branch is pushed."
-    }
     else {
-      Write-Host "No coop changes to snapshot."
-      exit 0
+      $records = Get-UnsentRecords $urls.Output $allowed $branch $branchArgument $AllowPublic $false
+      if (-not $records.Unsent) {
+        Write-Host "No coop changes to snapshot."
+        exit 0
+      }
+      Write-Host "Nothing under coop was left to commit. $earlier (as of $($records.AsOf)), so the branch is pushed."
     }
   }
 
