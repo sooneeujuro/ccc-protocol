@@ -66,6 +66,11 @@ function Complete-Tests {
     if (Test-Path -LiteralPath $path) {
       Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
     }
+    # A file whose name is not UTF-8 is out of reach for PowerShell. Windows
+    # has no such names.
+    if (-not $script:onWindows -and (Test-Path -LiteralPath $path)) {
+      & rm -rf -- $path
+    }
   }
   if ($script:failedCases.Count -gt 0) {
     Write-Host ("FAILED {0} of {1} case(s): {2}" -f $script:failedCases.Count, $script:caseCount, ($script:failedCases -join '; '))
@@ -146,7 +151,7 @@ function Set-TestEnvironment {
 
 # Points git at an empty configuration and allows local transports only, so
 # the throwaway repositories ignore the developer's settings (signing, hooks,
-# URL rewrites) and can never reach the network.
+# URL rewrites) and can never reach the network or open an editor.
 function Use-IsolatedGit {
   $configFile = Join-Path (New-TempRoot) 'gitconfig'
   [System.IO.File]::WriteAllText($configFile, '')
@@ -155,6 +160,7 @@ function Use-IsolatedGit {
   Set-TestEnvironment 'GIT_CONFIG_COUNT' '0'
   Set-TestEnvironment 'GIT_ALLOW_PROTOCOL' 'file'
   Set-TestEnvironment 'GIT_TERMINAL_PROMPT' '0'
+  Set-TestEnvironment 'GIT_EDITOR' ':'
 }
 
 # Runs git for test setup and inspection. Throws when git fails and returns

@@ -56,20 +56,26 @@ If the agent cannot guarantee recurring wakeups, say so plainly.
 
 ## GitHub Snapshot Discipline
 
-Snapshots are for remote visibility. Commit only:
+Snapshots are for remote visibility. `scripts/ccc_push_snapshot.ps1` commits
+everything under `coop/` that git does not ignore, and its push carries every
+commit of the branch. Only these belong under `coop/`:
 
 - `coop/*.md`
 - `coop/inbox_*/*`
+- `coop/operator/*`
 - `coop/reports/*`
 - small ledgers and manifests under `coop/scratch/`
 
-Do not commit:
+Do not commit these anywhere on the branch. A later commit that deletes them, or
+an ignore rule, does not take them out of what was pushed:
 
 - secrets
 - API keys
 - PDFs or copyrighted corpora
-- huge generated artifacts
 - local environment dumps
+
+Huge generated artifacts stay out of git too. One that has to lie under `coop/`
+needs an ignore rule that names it before the first snapshot.
 
 ## Stop Behavior
 
