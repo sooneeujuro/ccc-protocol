@@ -729,6 +729,17 @@ Test-Case 'a user name and password in the push URL are not printed' {
   $calls = Get-FakeGhCalls
   Assert-Contains $calls 'repo view https://example.invalid/owner/records.git ' 'gh is asked about the URL without the credentials'
   Assert-NotContains $calls 'synthetic' 'the credentials are not handed to gh'
+
+  # Without new coop changes and without a remote-tracking branch, the script
+  # asks that URL what it holds. git may not use the network here.
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'coop')
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '-m', 'synthetic coop commit')
+  $null = Invoke-Git @('-C', $project, 'update-ref', '-d', 'refs/remotes/origin/work')
+  $asked = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $asked.ExitCode ('a run that cannot ask the remote exits with code 1: ' + $asked.Text)
+  Assert-Contains $asked.Text 'are missing at https://example.invalid/owner/records.git: git ls-remote failed' 'the run names the URL that it could not ask'
+  Assert-NotContains $asked.Text 'synthetic-secret' 'the password stays out of that message'
+  Assert-NotContains $asked.Text 'synthetic-user' 'the user name stays out of that message'
 }
 
 Test-Case 'a user name and password in the upstream of a branch are not printed' {
