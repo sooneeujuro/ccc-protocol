@@ -572,6 +572,17 @@ Test-Case 'a tag with the name of the branch does not stop the snapshot' {
   Assert-Equal 0 $result.ExitCode ('snapshot exits zero after that command: ' + $result.Text)
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote 'side') 'the snapshot commit is on the new branch of the remote'
 
+  # The command that the script prints after a failed push works as well.
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', 'work')
+  Push-EditFromOtherClone $fixture
+  Add-CoopChanges $project
+  $rejected = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $rejected.ExitCode ('a rejected push exits with code 1: ' + $rejected.Text)
+  Assert-Contains $rejected.Text "`n  git push origin heads/work" 'the command tells the branch from the tag'
+  $null = Invoke-Git @('-C', $project, 'pull', '--quiet', '--rebase', 'origin', 'work')
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', 'origin', 'heads/work')
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote branch after that command'
+
   $remoteTags = @(Invoke-Git @('--git-dir', $fixture.Remote, 'for-each-ref', '--format=%(refname:short)', 'refs/tags')) -join ','
   Assert-Equal '' $remoteTags 'no tag reached the remote'
 }
