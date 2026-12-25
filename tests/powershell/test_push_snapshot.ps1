@@ -798,6 +798,41 @@ Test-Case 'a run without coop changes sends a snapshot commit that stayed behind
   Assert-Contains $idle.Text 'No coop changes to snapshot.' 'nothing is left to send'
 }
 
+Test-Case 'refuses while a conflict under coop is not resolved' {
+  # The way there after a rejected push: the operator pulls, and both sides
+  # have changed the same coop file. "git add" would mark it as resolved.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $commands = Join-Path (Join-Path (Join-Path $project 'coop') 'operator') 'commands.md'
+  Push-EditFromOtherClone $fixture
+  [System.IO.File]::AppendAllText($commands, "- CMD-1 handled`n")
+  $rejected = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $rejected.ExitCode ('a rejected push exits with code 1: ' + $rejected.Text)
+  try { $null = Invoke-Git @('-C', $project, 'pull', '--quiet', '--no-rebase', 'origin', 'work') } catch { }
+  Assert-True (@(Invoke-Git @('-C', $project, 'ls-files', '--unmerged')).Count -gt 0) 'the pull left a conflict'
+  Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/operator/commands.md')
+  Assert-Refusal $fixture @('UU coop/operator/commands.md') @('-DryRun') -Absent @('Would commit')
+
+  # Once the operator has resolved it and finished the merge, it can go.
+  Write-Utf8File $commands "# Operator Commands`n`n- CMD-1 synthetic command, handled`n"
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', 'merge the edit from the remote')
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run after the merge exits zero: ' + $sent.Text)
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the merge is on the remote'
+
+  # A conflict without a merge in progress, where git would commit the file
+  # with the conflict markers in it.
+  $chat = Join-Path (Join-Path $project 'coop') 'chat.md'
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:00 agent-a: synthetic line in the stash`n")
+  $null = Invoke-Git @('-C', $project, 'stash', '--quiet')
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:05 agent-a: synthetic line committed since`n")
+  $between = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $between.ExitCode ('the snapshot in between exits zero: ' + $between.Text)
+  try { $null = Invoke-Git @('-C', $project, 'stash', 'pop') } catch { }
+  Assert-True ([System.IO.File]::ReadAllText($chat).Contains('<<<<<<<')) 'the file holds conflict markers'
+  Assert-Refusal $fixture @('conflicts under coop that are not resolved', 'UU coop/chat.md')
+}
+
 Test-Case 'a first push that failed is sent by the next run' {
   # A branch whose upstream is configured but was never pushed: the project
   # has no remote-tracking branch that tells what the remote holds.

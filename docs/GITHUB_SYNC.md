@@ -26,7 +26,7 @@ Avoid committing raw data, PDFs, model outputs, secrets, or large generated dire
 - `-DryRun` shows the commit and the push and changes nothing.
 - Exit code 0: the snapshot is pushed, or there was nothing to snapshot. Exit code 1: it is not pushed, because the script refused or the commit or the push failed. Report that; do not work around it.
 - A snapshot commit whose push failed stays on the local branch. The next run sends it, also when nothing new has changed under `coop/`.
-- The script does not pull. After an edit on GitHub, such as a command in `coop/operator/commands.md`, the push is rejected until the local branch is up to date.
+- The script does not pull. After an edit on GitHub, such as a command in `coop/operator/commands.md`, the push is rejected until the local branch is up to date. When the pull leaves conflicts under `coop/`, the script refuses until they are resolved.
 
 ## Suggested Commit Messages
 
