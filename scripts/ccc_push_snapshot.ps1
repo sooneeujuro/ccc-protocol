@@ -36,11 +36,27 @@ project whose ignore rules cover the coop folder, because git would leave new
 coop records out of every snapshot. A failing git commit or git push ends
 with exit code 1 as well.
 
+A snapshot commit whose push failed stays on the local branch, and the next
+run sends it. That run needs no new change under coop: when there is nothing
+to commit, the script still pushes the branch if it holds commits with coop
+records that the remote does not have yet, and it ends with exit code 1 as
+long as that push fails. What the remote has is taken from the last fetch or
+push; of a branch that was never fetched or pushed, nothing is known to be
+there. Commits that leave coop alone are no reason to push. The script does
+not pull: when the remote branch has moved on, the push is rejected until the
+operator has brought the local branch up to date.
+
 A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
 files in them, so name a remote that may hold the whole project. The script
 lists those earlier commits before it pushes, as far as the last fetch or push
 tells.
+
+The coop paths of a snapshot are listed as git names them. git writes a path
+with characters outside ASCII, a Korean file name for one, as octal escapes;
+under such a line the script repeats the path in plain text, after "=". That
+second line is left out when the output encoding of the console cannot show
+the name, and when the name holds control or formatting characters.
 
 Naming the remote, giving a branch its upstream and allowing a public
 repository are left to the operator: the script changes none of them, and an
@@ -172,6 +188,53 @@ function Get-DestinationLines {
   return $lines
 }
 
+# Prints the pending coop paths as git lists them. git puts a path with
+# characters outside ASCII in quotes and writes each byte of its UTF-8 form
+# as a backslash and three octal digits, which nobody reads at a glance, so
+# under such a line goes the same path in plain text.
+#
+# The line of git stays, and the bytes are decoded here, on purpose. The
+# escaped form is plain ASCII and reaches this script unharmed under every
+# console code page; the raw bytes that git writes with core.quotePath=false
+# would be decoded through that code page and can come out as another name.
+# The plain line is left out when the bytes are not UTF-8, when the output
+# encoding of the console cannot carry the text, or when anything else goes
+# wrong: the list then looks as it did before. It is also left out when the
+# name holds a character that is not meant to be seen: a control character
+# of the upper range, which some terminals obey, a line separator, a change
+# of writing direction and the like. Whoever writes into coop picks the file
+# names, and such a name could redraw or reorder the list in front of the
+# operator. Characters beyond the basic plane go the same way.
+function Write-PendingPaths {
+  param([string[]]$Lines)
+  foreach ($line in $Lines) {
+    Write-Host $line
+    $plain = ""
+    try {
+      # A run of escaped bytes from 0x80 up, or any other escape, which is
+      # passed over so that an escaped backslash does not start a run. The
+      # decoder throws on bytes that are not UTF-8.
+      $text = [regex]::Replace($line, '((?:\\[23][0-7]{2})+)|\\.', [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        if (-not $match.Groups[1].Success) { return $match.Value }
+        $bytes = [byte[]]@($match.Value.Substring(1) -split '\\' | ForEach-Object { [Convert]::ToByte($_, 8) })
+        return (New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes)
+      })
+      $console = [Console]::OutputEncoding
+      if ($text -cne $line -and $text -notmatch '[\p{C}\p{Zl}\p{Zp}]' -and $console.GetString($console.GetBytes($text)) -ceq $text) {
+        # Without the two status letters and the blank that start the line.
+        $plain = $text.Substring(3)
+      }
+    }
+    catch {
+      $plain = ""
+    }
+    if ($plain) {
+      Write-Host "     = $plain"
+    }
+  }
+}
+
 # -ProjectRoot names one folder and is not a wildcard pattern. As a pattern,
 # a name with square brackets matched nothing, and the script went on in the
 # folder it was started from: it snapshotted another project.
@@ -275,7 +338,21 @@ try {
     Stop-Snapshot (@("git status failed (exit code $($status.ExitCode)).") + $status.Lines)
   }
   $pending = $status.Output
-  if ($pending.Count -eq 0) {
+
+  # Coop records that are committed but, as far as this clone knows, not on
+  # the remote: a snapshot commit whose push failed, for one. A run that finds
+  # nothing to commit still has those to send. Otherwise they would wait for
+  # the next change under coop, while every run in between reports that there
+  # is nothing to snapshot. Without a remote-tracking branch nothing of the
+  # branch is known to be on the remote. Commits that leave coop alone are no
+  # reason to push.
+  $unsent = Invoke-Native git @("log", "--max-count=1", "--format=%h", "$branch@{upstream}..HEAD", "--", "coop")
+  if ($unsent.ExitCode -ne 0) {
+    $unsent = Invoke-Native git @("log", "--max-count=1", "--format=%h", "HEAD", "--", "coop")
+  }
+  $resend = ($unsent.ExitCode -eq 0 -and $unsent.Output.Count -gt 0)
+  $earlier = "Coop records committed earlier on '$branch' are not known to be on '$allowed' (as of the last fetch or push)"
+  if ($pending.Count -eq 0 -and -not $resend) {
     Write-Host "No coop changes to snapshot."
     exit 0
   }
@@ -297,39 +374,55 @@ try {
   }
 
   if ($DryRun) {
-    Write-Host "Dry run. Would commit:"
-    foreach ($line in $pending) { Write-Host $line }
+    if ($pending.Count -eq 0) {
+      Write-Host "Dry run. No coop changes to commit. $earlier, so the branch would be pushed."
+    }
+    else {
+      Write-Host "Dry run. Would commit:"
+      Write-PendingPaths $pending
+    }
     Write-Host ("Would push to: " + $target[0])
     foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
     Write-Host "Nothing was staged, committed or pushed."
     exit 0
   }
 
-  Write-Host "Committing coop changes:"
-  foreach ($line in $pending) { Write-Host $line }
+  if ($pending.Count -eq 0) {
+    Write-Host "No coop changes to commit. $earlier, so the branch is pushed."
+  }
+  else {
+    Write-Host "Committing coop changes:"
+    Write-PendingPaths $pending
+  }
   Write-Host ("Pushing to: " + $target[0])
   foreach ($line in ($target | Select-Object -Skip 1)) { Write-Host $line }
 
-  $add = Invoke-Native git @("add", "--", "coop")
-  if ($add.ExitCode -ne 0) {
-    Stop-Snapshot (@("git add failed (exit code $($add.ExitCode)). Nothing was committed or pushed.") + $add.Lines)
-  }
+  if ($pending.Count -gt 0) {
+    $add = Invoke-Native git @("add", "--", "coop")
+    if ($add.ExitCode -ne 0) {
+      Stop-Snapshot (@("git add failed (exit code $($add.ExitCode)). Nothing was committed or pushed.") + $add.Lines)
+    }
 
-  $staged = Invoke-Native git @("diff", "--cached", "--name-only", "--", "coop")
-  if ($staged.ExitCode -ne 0) {
-    Stop-Snapshot (@("git diff failed (exit code $($staged.ExitCode)). Nothing was committed or pushed.") + $staged.Lines)
-  }
-  if ($staged.Output.Count -eq 0) {
-    Write-Host "No coop changes to snapshot."
-    exit 0
-  }
-
-  # Commit the coop paths only. Whatever else is staged stays staged and is
-  # not part of the snapshot.
-  $commit = Invoke-Native git @("commit", "-m", $Message, "--", "coop")
-  foreach ($line in $commit.Lines) { Write-Host $line }
-  if ($commit.ExitCode -ne 0) {
-    Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
+    $staged = Invoke-Native git @("diff", "--cached", "--name-only", "--", "coop")
+    if ($staged.ExitCode -ne 0) {
+      Stop-Snapshot (@("git diff failed (exit code $($staged.ExitCode)). Nothing was committed or pushed.") + $staged.Lines)
+    }
+    if ($staged.Output.Count -gt 0) {
+      # Commit the coop paths only. Whatever else is staged stays staged and
+      # is not part of the snapshot.
+      $commit = Invoke-Native git @("commit", "-m", $Message, "--", "coop")
+      foreach ($line in $commit.Lines) { Write-Host $line }
+      if ($commit.ExitCode -ne 0) {
+        Stop-Snapshot @("git commit failed (exit code $($commit.ExitCode)). Nothing was pushed.")
+      }
+    }
+    elseif ($resend) {
+      Write-Host "Nothing under coop was left to commit. $earlier, so the branch is pushed."
+    }
+    else {
+      Write-Host "No coop changes to snapshot."
+      exit 0
+    }
   }
 
   # The branch alone: push settings can add annotated tags (push.followTags)
@@ -346,7 +439,7 @@ try {
   if ($push.ExitCode -ne 0) {
     Stop-Snapshot @(
       "git push failed (exit code $($push.ExitCode)). The snapshot commit is on the local branch '$branch' but not on '$allowed'.",
-      "After dealing with the cause shown above, send it with:",
+      "After dealing with the cause shown above, run the snapshot again or send it with:",
       "",
       "  git push $allowed $branch"
     )
