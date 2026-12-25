@@ -66,6 +66,11 @@ function Complete-Tests {
     if (Test-Path -LiteralPath $path) {
       Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
     }
+    # A file whose name is not UTF-8 is out of reach for PowerShell. Windows
+    # has no such names.
+    if (-not $script:onWindows -and (Test-Path -LiteralPath $path)) {
+      & rm -rf -- $path
+    }
   }
   if ($script:failedCases.Count -gt 0) {
     Write-Host ("FAILED {0} of {1} case(s): {2}" -f $script:failedCases.Count, $script:caseCount, ($script:failedCases -join '; '))
