@@ -388,6 +388,16 @@ try {
   # staged, so a refused snapshot leaves the project as it was.
   $head = Invoke-Native git @("symbolic-ref", "--quiet", "HEAD")
   if ($head.ExitCode -ne 0 -or $head.Output.Count -eq 0) {
+    # git leaves the branch while a rebase is under way, and keeps a folder for it.
+    foreach ($name in @("rebase-merge", "rebase-apply")) {
+      $folder = Invoke-Native git @("rev-parse", "--git-path", $name)
+      if ($folder.ExitCode -eq 0 -and (Test-Path -LiteralPath $folder.Output[0])) {
+        Stop-Snapshot @(
+          "Refusing to snapshot: this project has a rebase in progress, and until it is finished it is not on a branch.",
+          "Resolve what is left of its conflicts under coop, stage all of coop (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
+        )
+      }
+    }
     Stop-Snapshot (@("Refusing to snapshot: $root is not on a branch of a git repository, so there is no branch to push.") + $head.Lines)
   }
   $branch = $head.Output[0] -replace '^refs/heads/', ''
