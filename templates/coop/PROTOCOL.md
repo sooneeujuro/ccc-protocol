@@ -12,6 +12,7 @@ This folder is the co-op workspace for Codex and Claude Code.
 - Do not rely on chat as the official record.
 - Write only under `coop/` unless the operator grants broader scope.
 - Do not commit, push, spend API money, or modify production data unless authorized.
+- Never commit secrets, API keys, PDFs, or environment dumps, inside or outside `coop/`: a snapshot pushes the whole branch.
 
 ## Inboxes
 

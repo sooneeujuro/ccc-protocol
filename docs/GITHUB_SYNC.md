@@ -25,8 +25,8 @@ Avoid committing raw data, PDFs, model outputs, secrets, or large generated dire
 - A remote that `gh` reports as public is refused unless the operator passes `-AllowPublic`. When `gh` cannot tell, the script says so and goes on.
 - `-DryRun` shows the commit and the push and changes nothing.
 - Exit code 0: the snapshot is pushed, or there was nothing to snapshot. Exit code 1: it is not pushed, because the script refused, the commit or the push failed, or the script could not find out whether an earlier snapshot is still missing on the remote. Report that; do not work around it.
-- A snapshot commit whose push failed stays on the local branch. The next run sends it, also when nothing new has changed under `coop/`. A run without new changes does not put back a branch that was deleted on the remote.
-- The script does not pull. After an edit on GitHub, such as a command in `coop/operator/commands.md`, the push is rejected until the local branch is up to date. When the pull leaves conflicts, resolve them and finish the merge (`git merge --continue`) or the rebase (`git rebase --continue`); until then the script refuses to commit coop changes.
+- A snapshot commit whose push failed stays on the local branch. The next run sends it, also when nothing new has changed under `coop/`. A run without new changes does not put back a branch that was deleted on the remote, once the clone knows of it (`git fetch --prune`).
+- The script does not pull. After an edit on GitHub, such as a command in `coop/operator/commands.md`, the push is rejected until the local branch is up to date. When the pull leaves conflicts, resolve them, stage all of coop (`git add coop`) and finish the merge (`git merge --continue`) or the rebase (`git rebase --continue`); until then the script refuses to commit coop changes. Stage all of coop and not only the resolved files: agents may have written to other records in the meantime, and `git rebase --continue` then refuses as if conflicts were left.
 
 ## Suggested Commit Messages
 

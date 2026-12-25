@@ -546,7 +546,34 @@ Test-Case 'refuses on a detached HEAD' {
   $fixture = New-TestProject
   $null = Invoke-Git @('-C', $fixture.Project, 'checkout', '--quiet', '--detach')
   Add-CoopChanges $fixture.Project
-  Assert-Refusal $fixture @('is not on a branch')
+  Assert-Refusal $fixture @('is not on a branch') -Absent @('rebase')
+}
+
+Test-Case 'names a rebase that is not finished, and the way out of it works' {
+  # The operator pulls with a rebase, both sides have changed the same coop
+  # file, and an agent writes to another record before the rebase goes on.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $coop = Join-Path $project 'coop'
+  $commands = Join-Path (Join-Path $coop 'operator') 'commands.md'
+  Push-EditFromOtherClone $fixture
+  [System.IO.File]::AppendAllText($commands, "- CMD-1 handled`n")
+  $rejected = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 1 $rejected.ExitCode ('a rejected push exits with code 1: ' + $rejected.Text)
+  try { $null = Invoke-Git @('-C', $project, 'pull', '--quiet', '--rebase', 'origin', 'work') } catch { }
+  $expected = @('has a rebase in progress', 'git add coop', 'git rebase --continue')
+  Assert-Refusal $fixture $expected -Absent @('is not on a branch of a git repository')
+
+  Write-Utf8File $commands "# Operator Commands`n`n- CMD-1 synthetic command, handled`n"
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'coop/operator/commands.md')
+  [System.IO.File]::AppendAllText((Join-Path $coop 'chat.md'), "2026-12-25 09:00 agent-a: synthetic line written meanwhile`n")
+  Assert-Refusal $fixture $expected
+  $null = Invoke-Git @('-C', $project, 'add', 'coop')
+  $null = Invoke-Git @('-C', $project, '-c', 'core.editor=true', 'rebase', '--continue')
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run after the rebase exits zero: ' + $sent.Text)
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the rebased snapshot is on the remote'
+  Assert-Contains ([string](Invoke-Git @('-C', $project, 'show', 'HEAD:coop/chat.md'))) 'written meanwhile' 'the line written meanwhile is in it'
 }
 
 Test-Case 'a tag with the name of the branch does not stop the snapshot' {
@@ -890,7 +917,7 @@ Test-Case 'refuses while a conflict under coop is not resolved' {
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the resolved file is on the remote'
 }
 
-Test-Case 'refuses coop changes while a merge or a cherry-pick is not finished' {
+Test-Case 'refuses coop changes while a merge, a cherry-pick or a revert is not finished' {
   $fixture = New-TestProject
   $project = $fixture.Project
   $source = Join-Path (Join-Path $project 'src') 'app.txt'
@@ -936,6 +963,21 @@ Test-Case 'refuses coop changes while a merge or a cherry-pick is not finished' 
   $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
   Assert-Equal 0 $sent.ExitCode ('the run after the cherry-pick exits zero: ' + $sent.Text)
   Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the picked commit is on the remote'
+
+  # A revert that stops with a conflict outside coop. git would commit coop
+  # now and drop the revert.
+  foreach ($edit in @('first', 'second')) {
+    Write-Utf8File $source "synthetic project source, $edit edit`n"
+    $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', "$edit source edit")
+  }
+  try { $null = Invoke-Git @('-C', $project, 'revert', '--no-edit', 'HEAD~1') } catch { }
+  [System.IO.File]::AppendAllText($chat, "2026-12-24 09:20 agent-a: synthetic line during the revert`n")
+  $expected = @('this project has a revert in progress', 'git revert --continue')
+  Assert-Refusal $fixture $expected
+  Assert-Refusal $fixture $expected @('-DryRun') -Absent @('Would commit')
+  $null = Invoke-Git @('-C', $project, 'revert', '--abort')
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run after the revert exits zero: ' + $sent.Text)
 }
 
 Test-Case 'refuses conflicts that leave no conflict markers as well' {

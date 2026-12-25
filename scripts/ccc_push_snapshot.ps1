@@ -36,9 +36,9 @@ project whose ignore rules cover the coop folder, because git would leave new
 coop records out of every snapshot, and for conflicts under coop that are not
 resolved, because staging the files would mark them as resolved just as they
 are, with any conflict markers in them. Coop changes also have to wait until
-a merge or a cherry-pick in progress is finished: git does not commit coop
-alone before that. A failing git commit or git push ends with exit code 1 as
-well.
+a merge, a cherry-pick or a revert in progress is finished: git does not commit
+coop alone during the first two, and would drop the revert. A failing git
+commit or git push ends with exit code 1 as well.
 
 A snapshot commit whose push failed stays on the local branch, and the next
 run sends it. That run needs no new change under coop: when there is nothing
@@ -388,6 +388,16 @@ try {
   # staged, so a refused snapshot leaves the project as it was.
   $head = Invoke-Native git @("symbolic-ref", "--quiet", "HEAD")
   if ($head.ExitCode -ne 0 -or $head.Output.Count -eq 0) {
+    # git leaves the branch while a rebase is under way, and keeps a folder for it.
+    foreach ($name in @("rebase-merge", "rebase-apply")) {
+      $folder = Invoke-Native git @("rev-parse", "--git-path", $name)
+      if ($folder.ExitCode -eq 0 -and (Test-Path -LiteralPath $folder.Output[0])) {
+        Stop-Snapshot @(
+          "Refusing to snapshot: this project has a rebase in progress, and until it is finished it is not on a branch.",
+          "Resolve what is left of its conflicts under coop, stage all of coop (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
+        )
+      }
+    }
     Stop-Snapshot (@("Refusing to snapshot: $root is not on a branch of a git repository, so there is no branch to push.") + $head.Lines)
   }
   $branch = $head.Output[0] -replace '^refs/heads/', ''
@@ -467,11 +477,13 @@ try {
 
   # git refuses to commit coop alone during a merge or a cherry-pick, also
   # when every conflict is resolved and staged. The coop changes would stay
-  # behind in the index then, as part of the merge.
+  # behind in the index then, as part of the merge. During a revert git does
+  # commit, and the revert can be neither finished nor aborted after that.
   $unfinished = ""
   if ($pending.Count -gt 0) {
     if ((Invoke-Native git @("rev-parse", "--quiet", "--verify", "MERGE_HEAD")).ExitCode -eq 0) { $unfinished = "merge" }
     elseif ((Invoke-Native git @("rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD")).ExitCode -eq 0) { $unfinished = "cherry-pick" }
+    elseif ((Invoke-Native git @("rev-parse", "--quiet", "--verify", "REVERT_HEAD")).ExitCode -eq 0) { $unfinished = "revert" }
   }
 
   # Paths with an unresolved conflict, by the letters that git gives them.
@@ -490,7 +502,7 @@ try {
   }
   if ($unfinished) {
     Stop-Snapshot @(
-      "Refusing to snapshot: this project has a $unfinished in progress, and git does not commit coop alone before that is finished.",
+      "Refusing to snapshot: this project has a $unfinished in progress, and coop changes have to wait until that is finished.",
       "Finish the $unfinished (git $unfinished --continue), then run the snapshot again."
     )
   }
