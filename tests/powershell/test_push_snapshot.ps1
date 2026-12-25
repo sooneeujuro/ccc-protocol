@@ -557,6 +557,27 @@ Test-Case 'refuses on a detached HEAD' {
   Assert-Refusal $fixture @('is not on a branch') -Absent @('rebase')
 }
 
+Test-Case 'finds the rebase of a linked worktree below a folder with a Korean name' {
+  $korean = [System.Text.Encoding]::GetEncoding(949)
+  if (-not (Test-ConsoleEncoding $korean)) {
+    Write-Host '       not checked here: code page 949 cannot be set on this console'
+    return
+  }
+  $fixture = New-TestProject
+  $folder = Join-Path $fixture.Root (-join [char[]](0xD55C, 0xAE00, 0xC2E4))
+  $null = [System.IO.Directory]::CreateDirectory($folder)
+  $project = Join-Path $folder 'project'
+  $linked = Join-Path $folder 'linked'
+  [System.IO.Directory]::Move($fixture.Project, $project)
+  $null = Invoke-Git @('-C', $project, 'worktree', 'add', '--quiet', '-b', 'side', $linked)
+  foreach ($checkout in @($project, $linked)) {
+    Write-Utf8File (Join-Path (Join-Path $checkout 'src') 'app.txt') "synthetic project source, $(Split-Path -Leaf $checkout)`n"
+    $null = Invoke-Git @('-C', $checkout, 'commit', '--quiet', '--all', '-m', 'source edit')
+  }
+  try { $null = Invoke-Git @('-C', $linked, 'rebase', '--quiet', 'work') } catch { }
+  Assert-Contains (Get-DryRunText $linked $korean) 'has a rebase in progress' 'the rebase is found under code page 949'
+}
+
 Test-Case 'names a rebase that is not finished, and the way out of it works' {
   # The operator pulls with a rebase, both sides have changed the same coop
   # file, and an agent writes to another record before the rebase goes on.
