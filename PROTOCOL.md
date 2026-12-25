@@ -56,14 +56,16 @@ If the agent cannot guarantee recurring wakeups, say so plainly.
 
 ## GitHub Snapshot Discipline
 
-Snapshots are for remote visibility. Commit only:
+Snapshots are for remote visibility. `scripts/ccc_push_snapshot.ps1` commits
+everything under `coop/` that git does not ignore, so only these belong there:
 
 - `coop/*.md`
 - `coop/inbox_*/*`
+- `coop/operator/*`
 - `coop/reports/*`
 - small ledgers and manifests under `coop/scratch/`
 
-Do not commit:
+Keep these out of `coop/`, or ignore them by name:
 
 - secrets
 - API keys

@@ -33,6 +33,9 @@ Describe the current objective here.
 
 ## GitHub Snapshot Policy
 
+The snapshot script does not read this section. It pushes the current branch to
+the remote named in `git config ccc.snapshotRemote`.
+
 - Snapshot interval:
 - Remote:
 - Branch:
