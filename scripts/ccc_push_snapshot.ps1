@@ -48,13 +48,15 @@ rejected until the operator has brought the local branch up to date.
 
 What the remote has is taken from the last fetch or push. Not every clone
 keeps a record of that for the branch: one made with --depth does not, and
-"git fetch --prune" removes it once the branch is deleted on the remote. A
-run that finds nothing to commit then asks the repository behind each push
-URL. It pushes when coop records are missing there, also when the repository
-is still empty, and it ends with exit code 1 when one of them cannot be
-asked. When one has other branches but not this one, the run refuses: it does
-not put back a branch that was deleted there. A run with new coop changes
-pushes without asking, and that creates the branch again.
+"git fetch --prune" removes it once the branch is deleted on the remote. And
+for a remote with several push URLs git keeps one record, which a push to the
+first of them already moves. In these cases a run that finds nothing to
+commit asks the repository behind each push URL. It pushes when coop records
+are missing there, also when the repository is still empty, and it ends with
+exit code 1 when one of them cannot be asked. When one has other branches but
+not this one, the run refuses: it does not put back a branch that was deleted
+there. A run with new coop changes pushes without asking, and that creates
+the branch again.
 
 A push sends a branch, not a folder. The remote receives the snapshot commit
 and every earlier commit of the branch that it does not have yet, with all the
@@ -245,15 +247,19 @@ function Invoke-GitQuestion {
 # with --depth or --single-branch keeps none for a branch that was made
 # later, and "git fetch --prune" removes that of a branch deleted on the
 # remote. A push on that guess would publish project commits that nobody
-# asked for, or put a deleted branch back. So the repositories behind the
-# push URLs are asked, which changes nothing there.
+# asked for, or put a deleted branch back. Nor does the remote-tracking
+# branch speak for more than one push URL: git moves it when the first of them
+# has taken a push, whatever happens at the next. So the repositories behind
+# the push URLs are asked then, which changes nothing there.
 function Get-UnsentRecords {
   param([string[]]$Urls, [string]$Remote, [string]$Branch, [string]$BranchArgument, [bool]$AllowPublic, [bool]$DryRun)
   $newest = @("log", "--max-count=1", "--format=%h")
-  $range = "$Branch@{upstream}..HEAD"
-  $found = Invoke-Native git ($newest + @($range, "--", "coop"))
-  if ($found.ExitCode -eq 0) {
-    return New-Object PSObject -Property @{ Unsent = ($found.Output.Count -gt 0); Range = $range; AsOf = "the last fetch or push"; Note = "" }
+  if ($Urls.Count -eq 1) {
+    $range = "$Branch@{upstream}..HEAD"
+    $found = Invoke-Native git ($newest + @($range, "--", "coop"))
+    if ($found.ExitCode -eq 0) {
+      return New-Object PSObject -Property @{ Unsent = ($found.Output.Count -gt 0); Range = $range; AsOf = "the last fetch or push"; Note = "" }
+    }
   }
 
   $unsent = $false
@@ -473,7 +479,12 @@ try {
   # snapshot.
   $range = "$branch@{upstream}..HEAD"
   $asOf = "the last fetch or push"
-  $earlier = "Coop records committed earlier on '$branch' are not known to be on '$allowed'"
+  $where = "on '$allowed'"
+  if ($urls.Output.Count -gt 1) {
+    $where = "at every push URL of '$allowed'"
+    $asOf += ", of which git keeps one record for all push URLs"
+  }
+  $earlier = "Coop records committed earlier on '$branch' are not known to be $where"
   if ($pending.Count -eq 0) {
     $records = Get-UnsentRecords $urls.Output $allowed $branch $branchArgument $AllowPublic $DryRun
     if (-not $records.Unsent) {
@@ -499,7 +510,7 @@ try {
     $target += "No earlier commit of '$branch' travels with the push (as of $asOf)."
   }
   else {
-    $target += "Earlier commits of '$branch' that travel with the push ('$allowed' does not have them as of $asOf):"
+    $target += "Earlier commits of '$branch' that travel with the push (not $where as of $asOf):"
     foreach ($line in $unpushed.Output) { $target += "  $line" }
   }
 
@@ -569,7 +580,7 @@ try {
   foreach ($line in $push.Lines) { Write-Host $line }
   if ($push.ExitCode -ne 0) {
     Stop-Snapshot @(
-      "git push failed (exit code $($push.ExitCode)). The snapshot commit is on the local branch '$branch' but not on '$allowed'.",
+      "git push failed (exit code $($push.ExitCode)). The snapshot commit is on the local branch '$branch' but not $where.",
       "After dealing with the cause shown above, run the snapshot again or send it with:",
       "",
       "  git push $allowed $branchArgument"

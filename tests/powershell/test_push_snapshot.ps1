@@ -1099,6 +1099,57 @@ Test-Case 'a run without coop changes does not put back a branch that was delete
   Assert-Contains $idle.Text 'No coop changes to snapshot.' 'nothing is left to send'
 }
 
+Test-Case 'a run without coop changes sends a commit that one of two push URLs did not get' {
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $mirror = Join-Path $fixture.Root 'mirror.git'
+  $away = Join-Path $fixture.Root 'mirror-away.git'
+  $null = Invoke-Git @('init', '--quiet', '--bare', $mirror)
+  $null = Invoke-Git @('-C', $project, 'remote', 'set-url', '--add', '--push', 'origin', $fixture.Remote)
+  $null = Invoke-Git @('-C', $project, 'remote', 'set-url', '--add', '--push', 'origin', $mirror)
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', 'origin', 'work')
+  $before = Get-Head $project
+
+  # The second one is out of reach during a snapshot, and still when the next
+  # run finds nothing new under coop. git has moved the remote-tracking branch
+  # by then, because the first one has the commit.
+  Add-CoopChanges $project
+  [System.IO.Directory]::Move($mirror, $away)
+  try {
+    $partial = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+    $still = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  }
+  finally {
+    [System.IO.Directory]::Move($away, $mirror)
+  }
+  $head = Get-Head $project
+  Assert-Equal 1 $partial.ExitCode ('a push that reaches one of two push URLs exits with code 1: ' + $partial.Text)
+  Assert-Equal $head (Get-RemoteHead $fixture.Remote) 'the first push URL has the snapshot commit'
+  Assert-Equal $before (Get-RemoteHead $mirror) 'the second push URL does not have it'
+  Assert-Equal '' (@(Invoke-Git @('-C', $project, 'log', '--format=%h', 'work@{upstream}..work')) -join ',') 'the remote-tracking branch does not show that'
+  Assert-Equal 1 $still.ExitCode ('a run that cannot ask a push URL exits with code 1: ' + $still.Text)
+  Assert-Contains $still.Text "are missing at ${mirror}: git ls-remote failed" 'the script names the push URL that it could not ask'
+  Assert-Contains $partial.Text "on the local branch 'work' but not at every push URL of 'origin'" 'the script says where the commit is missing'
+
+  # A run with a new change lists the earlier commits without asking. It does
+  # not claim more than the one record of git can tell.
+  Write-Utf8File (Join-Path (Join-Path $project 'coop') 'later.md') "synthetic later note`n"
+  $dry = Invoke-Script $snapshotScript @('-ProjectRoot', $project, '-DryRun')
+  Assert-Contains $dry.Text "travels with the push (as of the last fetch or push, of which git keeps one record for all push URLs)." 'the dry run says how far its list goes'
+  [System.IO.File]::Delete((Join-Path (Join-Path $project 'coop') 'later.md'))
+
+  # Both are in reach again.
+  $short = [string](@(Invoke-Git @('-C', $project, 'rev-parse', '--short', 'HEAD'))[0])
+  $sent = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $sent.ExitCode ('the run that sends the commit exits zero: ' + $sent.Text)
+  Assert-Contains $sent.Text "No coop changes to commit. Coop records committed earlier on 'work' are not known to be at every push URL of 'origin'" 'the run says why it pushes'
+  Assert-Contains $sent.Text "that travel with the push (not at every push URL of 'origin' as of now):`n  $short ccc: heartbeat snapshot" 'the run names the commit that stayed behind'
+  Assert-Equal $head (Get-RemoteHead $mirror) 'the second push URL has the commit now'
+  $idle = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $idle.ExitCode ('the run after that exits zero: ' + $idle.Text)
+  Assert-Contains $idle.Text 'No coop changes to snapshot.' 'nothing is left to send'
+}
+
 Test-Case 'refuses a remote that gh reports as public' {
   $fixture = New-TestProject
   $url = Set-OriginFileUrl $fixture
