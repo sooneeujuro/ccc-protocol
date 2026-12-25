@@ -576,6 +576,30 @@ Test-Case 'names a rebase that is not finished, and the way out of it works' {
   Assert-Contains ([string](Invoke-Git @('-C', $project, 'show', 'HEAD:coop/chat.md'))) 'written meanwhile' 'the line written meanwhile is in it'
 }
 
+Test-Case 'the way out of a rebase works for a conflict outside coop' {
+  # The branch is rebased as a whole. "git add coop" alone left src/app.txt
+  # unresolved, and git refused to go on.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $source = Join-Path (Join-Path $project 'src') 'app.txt'
+  $null = Invoke-Git @('-C', $project, 'config', 'rebase.backend', 'apply')
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '-b', 'side')
+  Write-Utf8File $source "synthetic project source, side branch`n"
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', 'source edit on the side branch')
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', 'work')
+  Write-Utf8File $source "synthetic project source, work branch`n"
+  $null = Invoke-Git @('-C', $project, 'commit', '--quiet', '--all', '-m', 'source edit on the work branch')
+  try { $null = Invoke-Git @('-C', $project, 'rebase', '--quiet', 'side') } catch { }
+  Assert-Refusal $fixture @('has a rebase in progress', 'also those outside coop, and stage the files (git status lists them)', 'git add coop', 'git rebase --continue')
+
+  Write-Utf8File $source "synthetic project source, both branches`n"
+  Assert-Equal 'UU src/app.txt' (@(Invoke-Git @('-C', $project, 'status', '--porcelain')) -join ',') 'git status lists the file'
+  $null = Invoke-Git @('-C', $project, 'add', '--', 'src/app.txt')
+  $null = Invoke-Git @('-C', $project, 'add', 'coop')
+  $null = Invoke-Git @('-C', $project, '-c', 'core.editor=true', 'rebase', '--continue')
+  Assert-Equal 'work' ([string](Invoke-Git @('-C', $project, 'symbolic-ref', '--short', 'HEAD'))) 'the rebase is finished and the project is on its branch'
+}
+
 Test-Case 'a tag with the name of the branch does not stop the snapshot' {
   # git shortens "refs/heads/work" to "heads/work" while a tag "work" exists.
   $fixture = New-TestProject

@@ -394,7 +394,7 @@ try {
       if ($folder.ExitCode -eq 0 -and (Test-Path -LiteralPath $folder.Output[0])) {
         Stop-Snapshot @(
           "Refusing to snapshot: this project has a rebase in progress, and until it is finished it is not on a branch.",
-          "Resolve what is left of its conflicts under coop, stage all of coop (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
+          "Resolve its conflicts, also those outside coop, and stage the files (git status lists them). Stage all of coop as well (git add coop), finish the rebase (git rebase --continue), then run the snapshot again."
         )
       }
     }
