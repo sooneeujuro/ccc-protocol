@@ -525,6 +525,33 @@ Test-Case 'refuses on a detached HEAD' {
   Assert-Refusal $fixture @('is not on a branch')
 }
 
+Test-Case 'a tag with the name of the branch does not stop the snapshot' {
+  # git shortens "refs/heads/work" to "heads/work" while a tag "work" exists.
+  $fixture = New-TestProject
+  $project = $fixture.Project
+  $null = Invoke-Git @('-C', $project, 'tag', 'work')
+  Add-CoopChanges $project
+
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero: ' + $result.Text)
+  Assert-Contains $result.Text "Pushing to: remote 'origin', branch 'work'" 'the snapshot names the branch'
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote) 'the snapshot commit is on the remote branch'
+
+  # A new branch, also with a tag of its name: the command that the refusal
+  # prints works as it stands, and the next snapshot goes out.
+  $null = Invoke-Git @('-C', $project, 'checkout', '--quiet', '-b', 'side')
+  $null = Invoke-Git @('-C', $project, 'tag', 'side')
+  Add-CoopChanges $project
+  Assert-Refusal $fixture @("branch 'side' has no upstream branch", "`n  git push --set-upstream origin heads/side`n")
+  $null = Invoke-Git @('-C', $project, 'push', '--quiet', '--set-upstream', 'origin', 'heads/side')
+  $result = Invoke-Script $snapshotScript @('-ProjectRoot', $project)
+  Assert-Equal 0 $result.ExitCode ('snapshot exits zero after that command: ' + $result.Text)
+  Assert-Equal (Get-Head $project) (Get-RemoteHead $fixture.Remote 'side') 'the snapshot commit is on the new branch of the remote'
+
+  $remoteTags = @(Invoke-Git @('--git-dir', $fixture.Remote, 'for-each-ref', '--format=%(refname:short)', 'refs/tags')) -join ','
+  Assert-Equal '' $remoteTags 'no tag reached the remote'
+}
+
 Test-Case 'refuses when an ignore rule of the project covers coop' {
   # coop ignored and no longer tracked: no change under it ever shows up.
   $fixture = New-TestProject

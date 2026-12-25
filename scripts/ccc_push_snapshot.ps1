@@ -262,11 +262,15 @@ try {
 
   # Where the snapshot may go. All of this is settled before anything is
   # staged, so a refused snapshot leaves the project as it was.
-  $head = Invoke-Native git @("symbolic-ref", "--quiet", "--short", "HEAD")
+  $head = Invoke-Native git @("symbolic-ref", "--quiet", "HEAD")
   if ($head.ExitCode -ne 0 -or $head.Output.Count -eq 0) {
     Stop-Snapshot (@("Refusing to snapshot: $root is not on a branch of a git repository, so there is no branch to push.") + $head.Lines)
   }
-  $branch = $head.Output[0]
+  $branch = $head.Output[0] -replace '^refs/heads/', ''
+  # The branch as git shortens it for the command line. While a tag has the
+  # same name that is "heads/<name>". The commands printed for the operator
+  # need this form; the settings of the branch are filed under its name.
+  $branchArgument = (Invoke-Native git @("symbolic-ref", "--short", "HEAD")).Output[0]
 
   $remoteNames = (Invoke-Native git @("remote")).Output -join ", "
   if (-not $remoteNames) {
@@ -318,7 +322,7 @@ try {
     ) + $destination + @(
       "If the operator wants this branch there, this makes it the upstream, once:",
       "",
-      "  git push --set-upstream $allowed $branch",
+      "  git push --set-upstream $allowed $branchArgument",
       "",
       "That push, like every snapshot after it, sends the whole branch with every file committed on it, not only coop."
     ))
@@ -453,7 +457,7 @@ try {
       "git push failed (exit code $($push.ExitCode)). The snapshot commit is on the local branch '$branch' but not on '$allowed'.",
       "After dealing with the cause shown above, run the snapshot again or send it with:",
       "",
-      "  git push $allowed $branch"
+      "  git push $allowed $branchArgument"
     )
   }
 }
